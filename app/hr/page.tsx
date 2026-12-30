@@ -31,6 +31,7 @@ type State = {
   forms: { kind: "complaint" | "investigation"; name: string; sample: boolean; at: string }[];
   outbox: { at: string; to: string; subject: string; body: string }[];
   rejectReasons: string[];
+  sheetUrl: string | null;
 };
 
 class ApiError extends Error {
@@ -589,6 +590,11 @@ export default function HrPage() {
             </button>
           ))}
         </nav>
+        {state.sheetUrl && (
+          <a href={state.sheetUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-12 items-center text-sm underline">
+            เปิด Google Sheets
+          </a>
+        )}
         <span className="ml-auto text-sm break-all">{state.email}</span>
         <button
           type="button"

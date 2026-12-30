@@ -1,6 +1,6 @@
 // หลังบ้านเวอร์ชันทดลองในเครื่อง
-// ข้อมูลอยู่ในโฟลเดอร์ .data แทน Google Sheets / Drive การล็อกอิน HR และเมลเป็นแบบจำลอง
-// ตอนเชื่อม Google จริง ให้เปลี่ยนเฉพาะส่วน "ที่เก็บข้อมูล" "เมล" และ "เข้าสู่ระบบ HR"
+// เมื่อตั้งค่า GOOGLE_* ใน .env.local ข้อมูลเก็บใน Google Sheets และไฟล์ PDF เก็บใน Google Drive ถ้าไม่ตั้ง ใช้โฟลเดอร์ .data
+// การล็อกอิน HR และเมลยังเป็นแบบจำลอง
 import { randomBytes, randomInt } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -70,9 +70,22 @@ const now = () => new Date().toISOString();
 
 /* ---------- ที่เก็บข้อมูล ---------- */
 
-const DATA = path.join(/* turbopackIgnore: true */ process.cwd(), ".data");
+const env = (name: string) => process.env[name]?.trim() ?? "";
+const googleEnv = {
+  clientId: env("GOOGLE_CLIENT_ID"),
+  clientSecret: env("GOOGLE_CLIENT_SECRET"),
+  refreshToken: env("GOOGLE_REFRESH_TOKEN"),
+  sheetId: env("GOOGLE_SHEET_ID"),
+};
+// ใช้ Sheets เมื่อเชื่อมบัญชีครบแล้วเท่านั้น (ดู scripts/google-setup.mjs)
+const google = Object.values(googleEnv).every(Boolean) ? googleEnv : null;
+
+const ROOT = path.join(/* turbopackIgnore: true */ process.cwd(), ".data");
+// แยกไฟล์ตาม Sheet เพราะรหัสเคสเริ่มนับใหม่ ไม่อย่างนั้นจะเขียนทับไฟล์ของข้อมูลทดลองเดิม
+const DATA = google ? path.join(ROOT, "sheet", google.sheetId.replace(/[^\w-]/g, "")) : ROOT;
 const SAMPLES = path.join(/* turbopackIgnore: true */ process.cwd(), "samples");
 const DB_FILE = path.join(DATA, "db.json");
+const OUTBOX_FILE = path.join(DATA, "outbox.json");
 
 // เก็บไว้ที่ globalThis เพื่อไม่ให้หายเมื่อโค้ดโหลดใหม่ระหว่างพัฒนา
 const mem = globalThis as unknown as {
@@ -81,8 +94,15 @@ const mem = globalThis as unknown as {
     sessions: Map<string, { email: string; expires: number }>;
     misses: Map<string, { count: number; until: number }>;
   };
+  hrccGoogle?: {
+    token?: { value: string; expires: number };
+    tabs?: { sheetId: string; ready: Promise<Record<string, number>> };
+    categories?: { list: string[]; until: number };
+    folders?: Map<string, string>;
+  };
 };
 const shared = (mem.hrcc ??= { queue: Promise.resolve(), sessions: new Map(), misses: new Map() });
+const gmem = (mem.hrccGoogle ??= {});
 
 async function putFile(key: string, bytes: Uint8Array) {
   const target = path.join(DATA, "files", key);
@@ -90,28 +110,46 @@ async function putFile(key: string, bytes: Uint8Array) {
   await writeFile(target, bytes);
 }
 
-async function readDb(): Promise<Db> {
-  let raw: string;
-  try {
-    raw = await readFile(DB_FILE, "utf8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    return createDb();
-  }
-  return JSON.parse(raw) as Db;
+// คืนรหัสไฟล์สำหรับบันทึกในข้อมูลเคส ไฟล์ใน Drive ขึ้นต้นด้วย "drive:"
+async function storePdf(folder: string, name: string, bytes: Uint8Array): Promise<string> {
+  if (google) return uploadToDrive(folder, name, bytes);
+  await putFile(`${folder}/${name}`, bytes);
+  return `${folder}/${name}`;
 }
 
-async function saveDb(db: Db) {
-  await writeFile(DB_FILE + ".tmp", JSON.stringify(db, null, 2));
-  await rename(DB_FILE + ".tmp", DB_FILE);
+async function loadPdf(key: string): Promise<Uint8Array<ArrayBuffer>> {
+  if (key.startsWith("drive:")) return downloadFromDrive(key.slice(6));
+  // ไฟล์ตัวอย่าง และไฟล์ที่ยื่นก่อนย้ายไป Drive
+  const base = path.join(DATA, "files");
+  const target = path.join(base, key);
+  if (!target.startsWith(base + path.sep)) throw new UserError("ไม่พบไฟล์", 404);
+  return new Uint8Array(await readFile(target));
 }
 
-async function createDb(): Promise<Db> {
+async function putSamples() {
   for (const kind of ["complaint", "investigation"] as const) {
     await putFile(`forms/${kind}_sample.pdf`, await readFile(path.join(SAMPLES, `${kind}.pdf`)));
   }
+}
+
+async function readJson<T>(file: string): Promise<T | null> {
+  try {
+    return JSON.parse(await readFile(file, "utf8")) as T;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+async function writeJson(file: string, data: unknown) {
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file + ".tmp", JSON.stringify(data, null, 2));
+  await rename(file + ".tmp", file);
+}
+
+function emptyDb(hrEmails: string[]): Db {
   const at = now();
-  const db: Db = {
+  return {
     cases: [],
     history: [],
     categories: [
@@ -129,8 +167,8 @@ async function createDb(): Promise<Db> {
       "อื่นๆ",
     ],
     settings: {
-      hrEmails: ["hr1@example.com", "hr2@example.com"],
-      notifyEmail: "hr1@example.com",
+      hrEmails,
+      notifyEmail: hrEmails[0],
       forms: {
         complaint: { key: "forms/complaint_sample.pdf", sample: true, at },
         investigation: { key: "forms/investigation_sample.pdf", sample: true, at },
@@ -138,20 +176,436 @@ async function createDb(): Promise<Db> {
     },
     outbox: [],
   };
-  await saveDb(db);
+}
+
+async function readDb(): Promise<Db> {
+  if (google) return readSheet();
+  const saved = await readJson<Db>(DB_FILE);
+  if (saved) return saved;
+  await putSamples();
+  const db = emptyDb(["hr1@example.com", "hr2@example.com"]);
+  await writeJson(DB_FILE, db);
   return db;
 }
 
-// ทำทีละคำสั่ง และอ่านข้อมูลล่าสุดก่อนเสมอ กันข้อมูลทับกัน
+async function saveDb(db: Db) {
+  if (google) return saveSheet(db);
+  await writeJson(DB_FILE, db);
+}
+
+// คำสั่งที่เขียนข้อมูลทำทีละรายการ และอ่านข้อมูลล่าสุดก่อนเสมอ กันข้อมูลทับกัน
 function withDb<T>(fn: (db: Db) => Promise<T> | T, write = true): Promise<T> {
+  if (!write && google) return readDb().then(fn); // เขียนลง Sheets ครั้งเดียวจบ จึงอ่านได้โดยไม่ต้องรอคิว
   const run = shared.queue.then(async () => {
     const db = await readDb();
-    const result = await fn(db);
-    if (write) await saveDb(db);
-    return result;
+    uploads = [];
+    try {
+      const result = await fn(db);
+      if (write) await saveDb(db);
+      return result;
+    } catch (e) {
+      if (uploads.length) await discardUploads();
+      throw e;
+    }
   });
   shared.queue = run.catch(() => {});
   return run;
+}
+
+async function getCategories(): Promise<string[]> {
+  if (gmem.categories && gmem.categories.until > Date.now()) return gmem.categories.list;
+  const list = await withDb((db) => db.categories, false);
+  if (google) gmem.categories = { list, until: Date.now() + 5 * 60_000 };
+  return list;
+}
+
+/* ---------- เรียก Google ---------- */
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function accessToken(): Promise<string> {
+  if (gmem.token && gmem.token.expires > Date.now() + 60_000) return gmem.token.value;
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    cache: "no-store",
+    signal: AbortSignal.timeout(20_000),
+    body: new URLSearchParams({
+      client_id: google!.clientId,
+      client_secret: google!.clientSecret,
+      refresh_token: google!.refreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error("Google token error:", res.status, data.error);
+    throw new UserError(
+      data.error === "invalid_grant"
+        ? "การเชื่อมบัญชี Google หมดอายุ ผู้ดูแลระบบต้องเชื่อมใหม่"
+        : "เชื่อมต่อ Google ไม่ได้ กรุณาลองใหม่ภายหลัง",
+      502,
+    );
+  }
+  gmem.token = { value: data.access_token, expires: Date.now() + data.expires_in * 1000 };
+  return data.access_token;
+}
+
+type GoogleRequest = { method?: string; body?: BodyInit; headers?: Record<string, string>; timeout?: number };
+
+// คำสั่งเขียนจะลองใหม่เฉพาะเมื่อ Google แจ้งว่ายังไม่ได้ทำ (401 หรือเกินโควตา) กันข้อมูลซ้ำ
+async function googleFetch(service: "Sheets" | "Drive", url: string, req: GoogleRequest = {}): Promise<Response> {
+  const read = !req.method;
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      const token = await accessToken();
+      res = await fetch(url, {
+        method: req.method ?? "GET",
+        cache: "no-store",
+        signal: AbortSignal.timeout(req.timeout ?? 20_000),
+        headers: { "Content-Type": "application/json", ...req.headers, Authorization: `Bearer ${token}` },
+        body: req.body,
+      });
+    } catch (e) {
+      if (e instanceof UserError) throw e;
+      if (read && attempt < 3) {
+        await wait(500 * 2 ** attempt);
+        continue;
+      }
+      console.error(`Google ${service} connection error:`, e);
+      throw new UserError(`เชื่อมต่อ Google ${service} ไม่ได้ กรุณาลองใหม่อีกครั้ง`, 502);
+    }
+    if (res.ok) return res;
+    if (res.status === 401) gmem.token = undefined;
+    const error = (await res.json().catch(() => null))?.error;
+    const reason: string = error?.errors?.[0]?.reason ?? "";
+    const limited = res.status === 429 || /rateLimitExceeded/i.test(reason);
+    const retry = res.status === 401 ? attempt === 0 : limited || (read && res.status >= 500);
+    if (retry && attempt < 3) {
+      await wait(500 * 2 ** attempt);
+      continue;
+    }
+    console.error(`Google ${service} error:`, res.status, reason, error?.message);
+    if (reason === "storageQuotaExceeded") throw new UserError("พื้นที่ Google Drive ของ HR เต็ม กรุณาแจ้ง HR", 507);
+    if (service === "Drive" && res.status === 404) throw new DriveNotFound("ไม่พบไฟล์ใน Google Drive อาจถูกลบไปแล้ว", 404);
+    throw new UserError(
+      !limited && (res.status === 403 || res.status === 404)
+        ? `ระบบเปิด Google ${service} ไม่ได้ ผู้ดูแลระบบต้องตรวจสิทธิ์หรือรหัสไฟล์`
+        : `Google ${service} ไม่ตอบสนอง กรุณาลองใหม่อีกครั้ง`,
+      502,
+    );
+  }
+}
+
+async function callGoogle<T>(url: string, body?: unknown): Promise<T> {
+  const res = await googleFetch("Sheets", url, body ? { method: "POST", body: JSON.stringify(body) } : {});
+  return (await res.json()) as T;
+}
+
+/* ---------- Google Drive ---------- */
+
+class DriveNotFound extends UserError {}
+
+const DRIVE_API = "https://www.googleapis.com/drive/v3/files";
+const FOLDER_TYPE = "application/vnd.google-apps.folder";
+// ชื่อโฟลเดอร์ใน Drive ของแต่ละรหัสในระบบ
+const FOLDERS: Record<string, { name: string; parent: string | null }> = {
+  root: { name: "HR Case Center", parent: null },
+  forms: { name: "แบบฟอร์มกลาง", parent: "root" },
+  cases: { name: "เคส", parent: "root" },
+};
+
+// ไฟล์ที่เพิ่งอัปโหลดในคำสั่งปัจจุบัน (คำสั่งเขียนทำทีละรายการ)
+let uploads: string[] = [];
+
+// หาโฟลเดอร์จากป้ายกำกับของระบบ ไม่ใช่จากชื่อ HR จึงเปลี่ยนชื่อหรือย้ายโฟลเดอร์ได้
+async function driveFolder(key: string): Promise<string> {
+  const folders = (gmem.folders ??= new Map());
+  const cacheKey = `${google!.sheetId}/${key}`;
+  const cached = folders.get(cacheKey);
+  if (cached) return cached;
+
+  const appProperties = { hrcc: key, sheet: google!.sheetId };
+  const q = [
+    ...Object.entries(appProperties).map(([k, v]) => `appProperties has { key='${k}' and value='${v}' }`),
+    `mimeType = '${FOLDER_TYPE}'`,
+    "trashed = false",
+  ].join(" and ");
+  const found = await googleFetch("Drive", `${DRIVE_API}?${new URLSearchParams({ q, orderBy: "createdTime", pageSize: "1", fields: "files(id)" })}`);
+  let id: string | undefined = (await found.json()).files[0]?.id;
+  if (!id) {
+    const { name, parent } = FOLDERS[key] ?? { name: key.split("/")[1], parent: "cases" };
+    const parents = parent ? [await driveFolder(parent)] : undefined;
+    const res = await googleFetch("Drive", `${DRIVE_API}?fields=id`, {
+      method: "POST",
+      body: JSON.stringify({ name, mimeType: FOLDER_TYPE, parents, appProperties }),
+    });
+    id = (await res.json()).id as string;
+  }
+  folders.set(cacheKey, id);
+  return id;
+}
+
+async function uploadToDrive(folder: string, name: string, bytes: Uint8Array): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const parent = await driveFolder(folder);
+      const start = await googleFetch("Drive", "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,trashed", {
+        method: "POST",
+        headers: { "X-Upload-Content-Type": "application/pdf", "X-Upload-Content-Length": String(bytes.length) },
+        body: JSON.stringify({ name, mimeType: "application/pdf", parents: [parent] }),
+      });
+      const res = await googleFetch("Drive", start.headers.get("location")!, {
+        method: "PUT",
+        headers: { "Content-Type": "application/pdf" },
+        body: new Uint8Array(bytes),
+        timeout: 120_000,
+      });
+      const file = (await res.json()) as { id: string; trashed?: boolean };
+      if (file.trashed) throw new DriveNotFound("โฟลเดอร์ใน Google Drive อยู่ในถังขยะ กรุณาแจ้ง HR", 502);
+      uploads.push(file.id);
+      return `drive:${file.id}`;
+    } catch (e) {
+      // โฟลเดอร์ที่จำไว้ถูกลบ ให้หาหรือสร้างใหม่ 1 ครั้ง
+      if (!(e instanceof DriveNotFound) || attempt > 0) throw e;
+      gmem.folders?.clear();
+    }
+  }
+}
+
+async function downloadFromDrive(id: string): Promise<Uint8Array<ArrayBuffer>> {
+  const res = await googleFetch("Drive", `${DRIVE_API}/${encodeURIComponent(id)}?alt=media`, { timeout: 60_000 });
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+// บันทึกเคสไม่สำเร็จ ให้ย้ายไฟล์ที่ไม่มีเคสอ้างถึงลงถังขยะ ไม่ให้ไปปนกับเคสถัดไปที่ใช้รหัสเดียวกัน
+async function discardUploads() {
+  try {
+    const saved = JSON.stringify(await readDb());
+    for (const id of uploads) {
+      if (saved.includes(id)) continue; // Google บันทึกแล้วแต่ตอบกลับไม่ถึง
+      await googleFetch("Drive", `${DRIVE_API}/${id}`, { method: "PATCH", body: JSON.stringify({ trashed: true }) });
+    }
+  } catch (e) {
+    console.error("Discard upload error:", e);
+  }
+}
+
+/* ---------- Google Sheets ---------- */
+
+const SHEET_API = () => `https://sheets.googleapis.com/v4/spreadsheets/${google!.sheetId}`;
+const TAB = { cases: "เคส", history: "ประวัติ", categories: "ประเภทความผิด", settings: "ตั้งค่า" };
+const HEADERS: Record<keyof typeof TAB, string[]> = {
+  cases: [
+    "รหัสเคส", "เลขเคส (ความลับ)", "สถานะ", "จบที่ขั้น", "หัวหน้า", "อีเมลหัวหน้า", "พนักงาน", "แผนก", "ประเภทความผิด",
+    "ระบุอื่นๆ", "รายละเอียด", "อ้างอิงเคสเดิม", "ข้อความถึงหัวหน้า", "ยื่นเมื่อ", "อัปเดตล่าสุด", "ข้อมูลระบบ (ห้ามแก้)",
+  ],
+  history: ["เวลา", "รหัสเคส", "ผู้ทำ", "การกระทำ", "เหตุผล"],
+  categories: ["ประเภทความผิด"],
+  settings: ["รายการ", "ค่า", "แก้ไขล่าสุด", "คำอธิบาย"],
+};
+const STATUS_TH: Record<Status, string> = {
+  REVIEW: "2 รอ HR ตรวจสอบ",
+  APPROVAL: "3 รอ HR อนุมัติ",
+  REPLY: "4 รอหัวหน้าส่งใบสอบสวน",
+  FINAL: "5 รอ HR ตรวจเอกสาร",
+  DONE: "เสร็จสิ้น",
+  FIX: "1 รอหัวหน้าแก้ไข",
+  REJECTED: "ปฏิเสธ",
+  CANCELLED: "ยกเลิก",
+};
+const SET = { hr: "อีเมล HR", notify: "อีเมลรับแจ้งเตือน", complaint: "ไฟล์ใบร้องเรียน", investigation: "ไฟล์ใบสอบสวน" };
+const SEPARATOR = " | "; // เผื่อเลือกหลายประเภท
+
+// เวลาในตารางเป็นเวลาไทย อ่านง่ายและแปลงกลับได้
+const toThai = (iso: string) => new Date(Date.parse(iso) + 7 * 3600_000).toISOString().slice(0, 19).replace("T", " ");
+const fromThai = (s: string) => new Date(s.replace(" ", "T") + "+07:00").toISOString();
+
+function caseToRow(c: Case): string[] {
+  const { notice, stepDates, complaintFiles, replyFiles, formKey, requestIds } = c;
+  return [
+    c.id, c.code, STATUS_TH[c.status], c.endedStep ? String(c.endedStep) : "", c.name, c.email, c.employee, c.dept,
+    c.categories.join(SEPARATOR), c.categoryOther, c.detail, c.refId ?? "", notice ? `${notice.kind}: ${notice.reason}` : "",
+    toThai(c.createdAt), toThai(c.updatedAt),
+    JSON.stringify({ notice, stepDates, complaintFiles, replyFiles, formKey, requestIds }),
+  ];
+}
+
+function rowToCase(row: string[], rowNumber: number): Case {
+  try {
+    const [id, code, statusTh, endedStep, name, email, employee, dept, categories, categoryOther, detail, refId, , createdAt, updatedAt, system] = row;
+    const status = (Object.keys(STATUS_TH) as Status[]).find((k) => STATUS_TH[k] === statusTh);
+    if (!status || !code) throw new Error("status or code");
+    return {
+      id, code, status, endedStep: endedStep ? Number(endedStep) : null, name, email, employee, dept,
+      categories: categories.split(SEPARATOR), categoryOther, detail, refId: refId || null,
+      ...(JSON.parse(system) as Pick<Case, "notice" | "stepDates" | "complaintFiles" | "replyFiles" | "formKey" | "requestIds">),
+      createdAt: fromThai(createdAt), updatedAt: fromThai(updatedAt),
+    };
+  } catch (e) {
+    console.error(`Bad case row ${rowNumber}:`, (e as Error).message);
+    throw new UserError(`ข้อมูลในแท็บ "${TAB.cases}" แถวที่ ${rowNumber} ถูกแก้จนอ่านไม่ได้ ผู้ดูแลระบบต้องกู้คืนจากประวัติเวอร์ชันของ Google Sheets`, 500);
+  }
+}
+
+const historyToRow = (h: History) => [toThai(h.at), h.id, h.by, h.action, h.reason];
+// stringValue เก็บเป็นข้อความเสมอ ข้อความที่ขึ้นต้นด้วย = จึงไม่กลายเป็นสูตร
+const toCells = (rows: string[][]) =>
+  rows.map((row) => ({ values: row.map((v) => ({ userEnteredValue: { stringValue: v } })) }));
+
+// ครั้งแรกสร้าง 4 แท็บ ถ้ามีบางแท็บหายไปให้หยุด ไม่สร้างทับ เพราะอาจถูกเปลี่ยนชื่อ
+async function openTabs(): Promise<Record<string, number>> {
+  type Meta = { sheets: { properties: { sheetId: number; title: string } }[] };
+  const meta = await callGoogle<Meta>(`${SHEET_API()}?fields=sheets.properties(sheetId,title)`);
+  const found = Object.fromEntries(meta.sheets.map((t) => [t.properties.title, t.properties.sheetId]));
+  const missing = Object.values(TAB).filter((title) => !(title in found));
+  if (missing.length === 0) return found;
+  if (missing.length < 4) {
+    throw new UserError(`ไม่พบแท็บ "${missing.join(", ")}" ใน Google Sheets อาจถูกลบหรือเปลี่ยนชื่อ`, 500);
+  }
+
+  const about = await callGoogle<{ user: { emailAddress: string } }>("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)");
+  const seed = emptyDb([about.user.emailAddress.toLowerCase()]);
+  const { forms } = seed.settings;
+  const rows: Record<keyof typeof TAB, string[][]> = {
+    cases: [],
+    history: [],
+    categories: seed.categories.map((c) => [c]),
+    settings: [
+      [SET.hr, seed.settings.hrEmails[0], "", "อีเมลที่เข้าหน้า HR ได้ เพิ่มแถวใหม่ชื่อเดียวกันเพื่อเพิ่มคน"],
+      [SET.notify, seed.settings.notifyEmail, "", "อีเมลที่รับแจ้งเมื่อมีเคสรอตรวจ"],
+      [SET.complaint, forms.complaint.key, toThai(forms.complaint.at), "ระบบแก้เอง เปลี่ยนไฟล์ได้ที่หน้า HR"],
+      [SET.investigation, forms.investigation.key, toThai(forms.investigation.at), "ระบบแก้เอง เปลี่ยนไฟล์ได้ที่หน้า HR"],
+    ],
+  };
+  const ids: Record<string, number> = {};
+  const requests = (Object.keys(TAB) as (keyof typeof TAB)[]).flatMap((key, i) => {
+    const sheetId = 1001 + i;
+    ids[TAB[key]] = sheetId;
+    const columnCount = HEADERS[key].length;
+    return [
+      { addSheet: { properties: { sheetId, title: TAB[key], index: i, gridProperties: { rowCount: 200, columnCount, frozenRowCount: 1 } } } },
+      { updateCells: { start: { sheetId, rowIndex: 0, columnIndex: 0 }, rows: toCells([HEADERS[key], ...rows[key]]), fields: "userEnteredValue" } },
+      {
+        repeatCell: {
+          range: { sheetId, startRowIndex: 0, endRowIndex: 1 },
+          cell: {
+            userEnteredFormat: {
+              backgroundColorStyle: { rgbColor: { red: 14 / 255, green: 122 / 255, blue: 75 / 255 } },
+              textFormat: { bold: true, foregroundColorStyle: { rgbColor: { red: 1, green: 1, blue: 1 } } },
+            },
+          },
+          fields: "userEnteredFormat(backgroundColorStyle,textFormat)",
+        },
+      },
+      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 0, endIndex: columnCount }, properties: { pixelSize: 180 }, fields: "pixelSize" } },
+      ...(key === "cases" || key === "history"
+        ? [{ addProtectedRange: { protectedRange: { range: { sheetId }, warningOnly: true, description: "แก้ผ่านหน้า HR เท่านั้น" } } }]
+        : []),
+    ];
+  });
+  // แท็บว่างที่ scripts/google-setup.mjs สร้างไว้
+  if ("เริ่มต้น" in found) requests.push({ deleteSheet: { sheetId: found["เริ่มต้น"] } } as never);
+  await callGoogle(`${SHEET_API()}:batchUpdate`, { requests });
+  return ids;
+}
+
+function tabs(): Promise<Record<string, number>> {
+  if (gmem.tabs?.sheetId !== google!.sheetId) {
+    const ready = putSamples().then(openTabs);
+    gmem.tabs = { sheetId: google!.sheetId, ready };
+    ready.catch(() => (gmem.tabs = undefined));
+  }
+  return gmem.tabs!.ready;
+}
+
+// จำสภาพตอนอ่าน เพื่อเขียนกลับเฉพาะแถวที่เปลี่ยน
+type Snapshot = { rows: Map<string, { index: number; cells: string }>; history: number; forms: string; settingRows: string[][] };
+const snapshots = new WeakMap<Db, Snapshot>();
+
+async function readSheet(): Promise<Db> {
+  await tabs();
+  const ranges = (Object.keys(TAB) as (keyof typeof TAB)[])
+    .map((k) => `ranges=${encodeURIComponent(`'${TAB[k]}'!A2:${String.fromCharCode(64 + HEADERS[k].length)}`)}`)
+    .join("&");
+  const { valueRanges } = await callGoogle<{ valueRanges: { values?: string[][] }[] }>(`${SHEET_API()}/values:batchGet?${ranges}`);
+  // Sheets ตัดช่องว่างท้ายแถวออก จึงเติมกลับให้ครบ
+  const [caseRows, historyRows, categoryRows, settingRows] = (Object.keys(TAB) as (keyof typeof TAB)[]).map((k, i) =>
+    (valueRanges[i].values ?? []).map((row) => HEADERS[k].map((_, col) => String(row[col] ?? ""))),
+  );
+
+  const cases: Case[] = [];
+  const rows: Snapshot["rows"] = new Map();
+  caseRows.forEach((row, i) => {
+    if (row.every((v) => !v.trim())) return;
+    const c = rowToCase(row, i + 2);
+    if (rows.has(c.id)) throw new UserError(`พบรหัสเคส ${c.id} ซ้ำในแท็บ "${TAB.cases}" ผู้ดูแลระบบต้องลบแถวที่เกิน`, 500);
+    cases.push(c);
+    rows.set(c.id, { index: i + 1, cells: JSON.stringify(caseToRow(c)) });
+  });
+  cases.sort((a, b) => a.id.localeCompare(b.id)); // HR อาจเรียงตารางใหม่
+
+  const history = historyRows
+    .filter((r) => r[1])
+    .map(([at, id, by, action, reason]) => {
+      const time = Date.parse(at.replace(" ", "T") + "+07:00");
+      return { at: new Date(Number.isNaN(time) ? 0 : time).toISOString(), id, by, action, reason };
+    });
+
+  const setting = (name: string) => settingRows.filter((r) => r[0].trim() === name && r[1].trim());
+  const form = (kind: FormKind) => {
+    const row = setting(SET[kind])[0];
+    const key = row?.[1] ?? "";
+    // กันแก้ค่าในตารางให้ชี้ไปไฟล์อื่นในเครื่อง
+    if (!/^(forms\/[\w-]+\.pdf|drive:[\w-]+)$/.test(key)) throw new UserError(`ค่า "${SET[kind]}" ในแท็บ "${TAB.settings}" ไม่ถูกต้อง`, 500);
+    const time = Date.parse(row[2].replace(" ", "T") + "+07:00");
+    return { key, sample: key.endsWith("_sample.pdf"), at: new Date(Number.isNaN(time) ? 0 : time).toISOString() };
+  };
+  const hrEmails = setting(SET.hr).map((r) => r[1].trim().toLowerCase());
+  const db: Db = {
+    cases,
+    history,
+    categories: categoryRows.map((r) => r[0].trim()).filter(Boolean),
+    settings: {
+      hrEmails,
+      notifyEmail: setting(SET.notify)[0]?.[1].trim() ?? hrEmails[0] ?? "",
+      forms: { complaint: form("complaint"), investigation: form("investigation") },
+    },
+    outbox: (await readJson<Db["outbox"]>(OUTBOX_FILE)) ?? [],
+  };
+  snapshots.set(db, { rows, history: history.length, forms: JSON.stringify(db.settings.forms), settingRows });
+  return db;
+}
+
+async function saveSheet(db: Db) {
+  const before = snapshots.get(db)!;
+  const ids = await tabs();
+  const requests: unknown[] = [];
+  const append = (tab: string, rows: string[][]) => {
+    if (rows.length) requests.push({ appendCells: { sheetId: ids[tab], rows: toCells(rows), fields: "userEnteredValue" } });
+  };
+  const update = (tab: string, rowIndex: number, columnIndex: number, row: string[]) =>
+    requests.push({ updateCells: { start: { sheetId: ids[tab], rowIndex, columnIndex }, rows: toCells([row]), fields: "userEnteredValue" } });
+
+  const added: string[][] = [];
+  for (const c of db.cases) {
+    const row = caseToRow(c);
+    const old = before.rows.get(c.id);
+    if (!old) added.push(row);
+    else if (old.cells !== JSON.stringify(row)) update(TAB.cases, old.index, 0, row);
+  }
+  append(TAB.cases, added);
+  append(TAB.history, db.history.slice(before.history).map(historyToRow));
+  if (JSON.stringify(db.settings.forms) !== before.forms) {
+    for (const kind of ["complaint", "investigation"] as const) {
+      const i = before.settingRows.findIndex((r) => r[0].trim() === SET[kind] && r[1].trim());
+      update(TAB.settings, i + 1, 1, [db.settings.forms[kind].key, toThai(db.settings.forms[kind].at)]);
+    }
+  }
+  // ส่งครั้งเดียว: เคสกับประวัติถูกบันทึกพร้อมกัน หรือไม่ถูกบันทึกเลย
+  if (requests.length) await callGoogle(`${SHEET_API()}:batchUpdate`, { requests });
+  // เมลจำลองล้มเหลวได้โดยไม่กระทบเคส
+  await writeJson(OUTBOX_FILE, db.outbox).catch((e) => console.error("Outbox error:", e));
 }
 
 /* ---------- เมล (จำลอง) ---------- */
@@ -272,8 +726,7 @@ function log(db: Db, c: Case, by: string, action: string, reason = "") {
 
 async function addFile(c: Case, list: "complaintFiles" | "replyFiles", pdf: { name: string; bytes: Uint8Array }) {
   const base = list === "complaintFiles" ? "คำร้อง" : "ใบสอบสวน";
-  const key = `cases/${c.id}/${base}_v${c[list].length + 1}.pdf`;
-  await putFile(key, pdf.bytes);
+  const key = await storePdf(`cases/${c.id}`, `${base}_v${c[list].length + 1}.pdf`, pdf.bytes);
   c[list].push({ key, name: pdf.name, size: pdf.bytes.length, at: now() });
 }
 
@@ -318,6 +771,7 @@ const hrState = (db: Db, email: string) => ({
     at: db.settings.forms[kind].at,
   })),
   outbox: db.outbox,
+  sheetUrl: google ? `https://docs.google.com/spreadsheets/d/${google.sheetId}/edit` : null,
   rejectReasons: REJECT_REASONS,
 });
 
@@ -528,8 +982,9 @@ async function hrUploadForm(req: NextRequest, body: Body) {
     const kind = body.kind;
     if (kind !== "complaint" && kind !== "investigation") throw new UserError("ไม่รู้จักแบบฟอร์มนี้");
     if (!pdf) throw new UserError("กรุณาเลือกไฟล์ PDF", 400, "file");
-    const key = `forms/${kind}_${Date.now()}.pdf`; // เก็บไฟล์เก่าไว้ให้เคสที่อนุมัติไปแล้ว
-    await putFile(key, pdf.bytes);
+    // ชื่อไม่ซ้ำ เก็บไฟล์เก่าไว้ให้เคสที่อนุมัติไปแล้ว
+    const name = google ? `${FORM_NAMES[kind]}_${toThai(now()).replaceAll(":", "-")}` : `${kind}_${Date.now()}`;
+    const key = await storePdf("forms", `${name}.pdf`, pdf.bytes);
     db.settings.forms[kind] = { key, sample: false, at: now() };
     db.history.push({ at: now(), id: "-", by, action: `เปลี่ยนแบบฟอร์ม${FORM_NAMES[kind]}`, reason: "" });
     return hrState(db, by);
@@ -539,8 +994,7 @@ async function hrUploadForm(req: NextRequest, body: Body) {
 /* ---------- ส่งไฟล์ ---------- */
 
 async function sendPdf(key: string, filename: string, download = false) {
-  const bytes = await readFile(path.join(DATA, "files", key));
-  return new Response(new Uint8Array(bytes), {
+  return new Response(await loadPdf(key), {
     headers: {
       "Content-Type": "application/pdf",
       "Content-Disposition": `${download ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(filename)}`,
@@ -577,7 +1031,7 @@ export async function GET(req: NextRequest) {
       const key = await withDb((db) => db.settings.forms.complaint.key, false);
       return sendPdf(key, "ใบร้องเรียน.pdf", true);
     }
-    return json({ categories: await withDb((db) => db.categories, false) });
+    return json({ categories: await getCategories() });
   });
 }
 
