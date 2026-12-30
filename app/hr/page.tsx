@@ -949,12 +949,13 @@ export default function HrPage() {
                         className={`flex w-full items-center justify-between gap-3 rounded-2xl border-2 px-4 py-3 text-left ${c.id === selected ? "border-main bg-[#F4FAF6]" : "border-line hover:bg-soft"}`}
                       >
                         <span className="min-w-0">
-                          <span className="block font-medium text-main">{c.id}</span>
+                          <span className="block truncate font-medium text-main">{c.name}</span>
                           <span className="block text-sm">{c.code}</span>
                           <span className="block truncate text-sm">{c.employee}</span>
                           <span className="block truncate text-sm text-muted">
                             {c.categories.join(", ")} · {c.dept}
                           </span>
+                          <span className="block text-sm text-muted">ยื่นเมื่อ {formatDate(c.createdAt)}</span>
                         </span>
                         <Tag status={c.status} />
                       </button>
