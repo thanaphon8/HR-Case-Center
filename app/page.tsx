@@ -54,6 +54,8 @@ async function request(data: Record<string, string>, file?: File | null): Promis
   }
   if (!res.ok) {
     const err = await res.json().catch(() => null);
+    // 413 ที่ไม่มีข้อความ มาจากที่วางระบบ (Vercel รับได้ 4.5 MB)
+    if (res.status === 413 && !err?.field) throw new ApiError("เว็บรับไฟล์นี้ไม่ได้เพราะใหญ่เกินไป กรุณาย่อไฟล์ให้เล็กกว่า 4 MB", file ? "file" : undefined);
     throw new ApiError(err?.error ?? "ระบบขัดข้อง กรุณาลองใหม่อีกครั้ง", err?.field);
   }
   return res;
@@ -184,7 +186,7 @@ function FilePicker({
       <span className="min-w-0">
         <span className="block font-medium break-words text-main">{file ? file.name : emptyText}</span>
         <span className="block text-sm text-muted">
-          {file ? `${formatSize(file.size)} · แตะเพื่อเปลี่ยนไฟล์` : "ไม่เกิน 10 MB แนะนำให้เล็กกว่า 5 MB"}
+          {file ? `${formatSize(file.size)} · แตะเพื่อเปลี่ยนไฟล์` : "ไม่เกิน 10 MB แนะนำให้เล็กกว่า 4 MB"}
         </span>
       </span>
       <input

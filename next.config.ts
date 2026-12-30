@@ -5,6 +5,10 @@ const nextConfig: NextConfig = {
   experimental: {
     agentFeedback: true,
   },
+  // แบบฟอร์มตัวอย่างอ่านจากไฟล์ตอนทำงาน ต้องส่งขึ้นไปกับ /api ด้วย
+  outputFileTracingIncludes: {
+    "/api": ["./samples/**/*"],
+  },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

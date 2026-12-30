@@ -64,6 +64,7 @@ async function request(data: Record<string, unknown>, file?: File): Promise<Resp
   }
   if (!res.ok) {
     const err = await res.json().catch(() => null);
+    if (res.status === 413 && !err?.field) throw new ApiError("เว็บรับไฟล์นี้ไม่ได้เพราะใหญ่เกินไป กรุณาย่อไฟล์ให้เล็กกว่า 4 MB", 413);
     throw new ApiError(err?.error ?? "ระบบขัดข้อง กรุณาลองใหม่อีกครั้ง", res.status);
   }
   return res;
@@ -517,8 +518,12 @@ function Outbox({ state }: { state: State }) {
 /* ---------- เข้าสู่ระบบ (จำลอง) ---------- */
 
 function Login({ note, onLogin }: { note: string; onLogin: (s: State) => void }) {
-  const [emails, setEmails] = useState<string[]>([]);
+  // null = ต้องใช้รหัสผ่าน, รายการอีเมล = เลือกได้เลยตอนพัฒนาในเครื่อง
+  const [emails, setEmails] = useState<string[] | null>();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     request({ action: "hrDemoAccounts" })
@@ -527,38 +532,61 @@ function Login({ note, onLogin }: { note: string; onLogin: (s: State) => void })
       .catch((e) => setError(messageOf(e)));
   }, []);
 
+  async function login(as: string) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      onLogin(await (await request({ action: "hrLogin", email: as, password })).json());
+    } catch (e) {
+      setError(messageOf(e));
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="grid min-h-dvh place-items-center bg-main px-5 py-10">
       <main className="w-full max-w-md rounded-3xl bg-white p-7 text-center">
         <h1 className="text-2xl font-semibold text-main">HR Case Center</h1>
         <p className="mb-5 text-muted">เข้าสู่ระบบสำหรับ HR</p>
-        <p className="mb-5 rounded-2xl border border-gold bg-[#FFF8E3] px-4 py-3 text-left text-sm">
-          เวอร์ชันทดลอง: เลือกบัญชีเพื่อเข้าได้เลยโดยไม่มีรหัสผ่าน ห้ามใส่ข้อมูลเคสจริง ตอนใช้จริงจะเข้าด้วยบัญชี Google
-        </p>
         {(error || note) && (
           <p role="alert" className="mb-4 text-sm text-bad">
             {error || note}
           </p>
         )}
-        <div className="space-y-3">
-          {emails.map((email) => (
-            <button
-              key={email}
-              type="button"
-              className={`${STYLE.line} w-full`}
-              onClick={async () => {
-                setError("");
-                try {
-                  onLogin(await (await request({ action: "hrLogin", email })).json());
-                } catch (e) {
-                  setError(messageOf(e));
-                }
-              }}
-            >
-              {email}
+        {emails === null && (
+          <form
+            className="space-y-4 text-left"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void login(email);
+            }}
+          >
+            <Label text="อีเมล HR">
+              <input type="email" className={input} value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" autoCapitalize="none" required />
+            </Label>
+            <Label text="รหัสผ่าน">
+              <input type="password" className={input} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+            </Label>
+            <button type="submit" className={`${STYLE.main} w-full`} disabled={busy}>
+              {busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}
             </button>
-          ))}
-        </div>
+          </form>
+        )}
+        {emails && (
+          <>
+            <p className="mb-5 rounded-2xl border border-gold bg-[#FFF8E3] px-4 py-3 text-left text-sm">
+              โหมดพัฒนาในเครื่อง: เลือกบัญชีเพื่อเข้าได้เลยโดยไม่มีรหัสผ่าน ห้ามใส่ข้อมูลเคสจริง
+            </p>
+            <div className="space-y-3">
+              {emails.map((e) => (
+                <button key={e} type="button" className={`${STYLE.line} w-full`} disabled={busy} onClick={() => login(e)}>
+                  {e}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </main>
     </div>
   );

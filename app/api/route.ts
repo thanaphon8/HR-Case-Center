@@ -1,7 +1,7 @@
-// หลังบ้านเวอร์ชันทดลองในเครื่อง
+// หลังบ้านทั้งหมดของระบบ
 // เมื่อตั้งค่า GOOGLE_* ใน .env.local ข้อมูลเก็บใน Google Sheets และไฟล์ PDF เก็บใน Google Drive ถ้าไม่ตั้ง ใช้โฟลเดอร์ .data
-// การล็อกอิน HR และเมลยังเป็นแบบจำลอง
-import { randomBytes, randomInt } from "node:crypto";
+// บนเว็บจริงต้องมี GOOGLE_* ครบ และหน้า HR ต้องตั้ง HR_PASSWORD เมลยังเป็นแบบจำลอง
+import { createHash, createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { NextRequest } from "next/server";
@@ -91,7 +91,6 @@ const OUTBOX_FILE = path.join(DATA, "outbox.json");
 const mem = globalThis as unknown as {
   hrcc?: {
     queue: Promise<unknown>;
-    sessions: Map<string, { email: string; expires: number }>;
     misses: Map<string, { count: number; until: number }>;
   };
   hrccGoogle?: {
@@ -101,7 +100,7 @@ const mem = globalThis as unknown as {
     folders?: Map<string, string>;
   };
 };
-const shared = (mem.hrcc ??= { queue: Promise.resolve(), sessions: new Map(), misses: new Map() });
+const shared = (mem.hrcc ??= { queue: Promise.resolve(), misses: new Map() });
 const gmem = (mem.hrccGoogle ??= {});
 
 async function putFile(key: string, bytes: Uint8Array) {
@@ -119,16 +118,17 @@ async function storePdf(folder: string, name: string, bytes: Uint8Array): Promis
 
 async function loadPdf(key: string): Promise<Uint8Array<ArrayBuffer>> {
   if (key.startsWith("drive:")) return downloadFromDrive(key.slice(6));
-  // ไฟล์ตัวอย่าง และไฟล์ที่ยื่นก่อนย้ายไป Drive
+  const sample = /^forms\/(complaint|investigation)_sample\.pdf$/.exec(key);
+  if (sample) return new Uint8Array(await readFile(path.join(SAMPLES, `${sample[1]}.pdf`)));
+  // ไฟล์ในเครื่อง รวมถึงเคสที่ยื่นก่อนย้ายไป Drive ซึ่งเปิดได้เฉพาะเครื่องที่ยื่น
   const base = path.join(DATA, "files");
   const target = path.join(base, key);
   if (!target.startsWith(base + path.sep)) throw new UserError("ไม่พบไฟล์", 404);
-  return new Uint8Array(await readFile(target));
-}
-
-async function putSamples() {
-  for (const kind of ["complaint", "investigation"] as const) {
-    await putFile(`forms/${kind}_sample.pdf`, await readFile(path.join(SAMPLES, `${kind}.pdf`)));
+  try {
+    return new Uint8Array(await readFile(target));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") throw new UserError("ไฟล์นี้ไม่ได้อยู่ใน Google Drive จึงเปิดจากที่นี่ไม่ได้", 404);
+    throw e;
   }
 }
 
@@ -182,7 +182,6 @@ async function readDb(): Promise<Db> {
   if (google) return readSheet();
   const saved = await readJson<Db>(DB_FILE);
   if (saved) return saved;
-  await putSamples();
   const db = emptyDb(["hr1@example.com", "hr2@example.com"]);
   await writeJson(DB_FILE, db);
   return db;
@@ -512,7 +511,7 @@ async function openTabs(): Promise<Record<string, number>> {
 
 function tabs(): Promise<Record<string, number>> {
   if (gmem.tabs?.sheetId !== google!.sheetId) {
-    const ready = putSamples().then(openTabs);
+    const ready = openTabs();
     gmem.tabs = { sheetId: google!.sheetId, ready };
     ready.catch(() => (gmem.tabs = undefined));
   }
@@ -604,8 +603,8 @@ async function saveSheet(db: Db) {
   }
   // ส่งครั้งเดียว: เคสกับประวัติถูกบันทึกพร้อมกัน หรือไม่ถูกบันทึกเลย
   if (requests.length) await callGoogle(`${SHEET_API()}:batchUpdate`, { requests });
-  // เมลจำลองล้มเหลวได้โดยไม่กระทบเคส
-  await writeJson(OUTBOX_FILE, db.outbox).catch((e) => console.error("Outbox error:", e));
+  // เมลจำลองล้มเหลวได้โดยไม่กระทบเคส และ Vercel ไม่ให้เขียนไฟล์
+  if (!process.env.VERCEL) await writeJson(OUTBOX_FILE, db.outbox).catch((e) => console.error("Outbox error:", e));
 }
 
 /* ---------- เมล (จำลอง) ---------- */
@@ -621,17 +620,69 @@ const mailBoss = (db: Db, c: Case, text: string) =>
 const mailHr = (db: Db, c: Case) =>
   mail(db, db.settings.notifyEmail, `มีเคสรอตรวจ ${c.id}`, `เคส ${c.id} รอ HR ดำเนินการ`);
 
-/* ---------- เข้าสู่ระบบ HR (จำลอง) ---------- */
+/* ---------- จำกัดจำนวนครั้งที่ลองผิด ---------- */
 
+type Limit = [key: string, max: number];
+const ipOf = (req: NextRequest) => req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
+
+function checkMisses(limits: Limit[], message: string, field?: string) {
+  const t = Date.now();
+  for (const [key, max] of limits) {
+    const m = shared.misses.get(key);
+    if (m && m.until > t && m.count >= max) throw new UserError(message, 429, field);
+  }
+}
+
+function addMiss(limits: Limit[]) {
+  const t = Date.now();
+  if (shared.misses.size > 5000) shared.misses.clear();
+  for (const [key] of limits) {
+    const m = shared.misses.get(key);
+    shared.misses.set(key, m && m.until > t ? { ...m, count: m.count + 1 } : { count: 1, until: t + 15 * 60_000 });
+  }
+}
+
+/* ---------- เข้าสู่ระบบ HR ---------- */
+
+const PRODUCTION = process.env.NODE_ENV === "production";
+const HR_PASSWORD = env("HR_PASSWORD");
+// เลือกบัญชีได้เลยโดยไม่มีรหัสผ่าน ใช้ได้เฉพาะตอนพัฒนาในเครื่อง
+const DEMO_LOGIN = !PRODUCTION && !HR_PASSWORD;
 const COOKIE = "hrcc_session";
+const SESSION_SECONDS = 8 * 3600;
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest();
+const same = (a: string, b: string) => timingSafeEqual(sha256(a), sha256(b));
+// คุกกี้มีลายเซ็น จึงใช้ได้แม้คำขอไปคนละเครื่อง เปลี่ยนรหัสผ่านแล้วทุกคนต้องเข้าใหม่
+const sessionKey = sha256(["hrcc-session", HR_PASSWORD, googleEnv.clientSecret, googleEnv.refreshToken].join("\n"));
+const sign = (payload: string) => createHmac("sha256", sessionKey).update(payload).digest("base64url");
+
+function createSession(email: string): string {
+  const payload = Buffer.from(JSON.stringify({ email, expires: Date.now() + SESSION_SECONDS * 1000 })).toString("base64url");
+  return `${payload}.${sign(payload)}`;
+}
+
+function sessionEmail(token: string): string | null {
+  const [payload, signature] = token.split(".");
+  if (!payload || !signature || !same(signature, sign(payload))) return null;
+  const { email, expires } = JSON.parse(Buffer.from(payload, "base64url").toString()) as { email: string; expires: number };
+  return expires > Date.now() ? email : null;
+}
+
+const sessionCookie = (value: string, seconds: number) =>
+  `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${seconds}${PRODUCTION ? "; Secure" : ""}`;
+
+function requireHrSetup() {
+  if (!DEMO_LOGIN && HR_PASSWORD.length < 12) {
+    throw new UserError("ยังเข้าหน้า HR ไม่ได้ ผู้ดูแลระบบต้องตั้งค่า HR_PASSWORD อย่างน้อย 12 ตัวอักษร", 503);
+  }
+}
 
 function requireHr(req: NextRequest, db: Db): string {
-  const token = req.cookies.get(COOKIE)?.value ?? "";
-  const session = shared.sessions.get(token);
-  if (!session || session.expires < Date.now() || !db.settings.hrEmails.includes(session.email)) {
-    throw new UserError("กรุณาเข้าสู่ระบบ HR", 401);
-  }
-  return session.email;
+  requireHrSetup();
+  const email = sessionEmail(req.cookies.get(COOKIE)?.value ?? "");
+  if (!email || !db.settings.hrEmails.includes(email)) throw new UserError("กรุณาเข้าสู่ระบบ HR", 401);
+  return email;
 }
 
 /* ---------- ตรวจข้อมูล ---------- */
@@ -691,23 +742,12 @@ function normalizeCode(input: unknown): string {
 }
 
 function findByCode(req: NextRequest, db: Db, input: unknown, field = "code"): Case {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
-  const keys: [string, number][] = [[`ip:${ip}`, 10], ["all", 200]];
-  const t = Date.now();
-  for (const [key, limit] of keys) {
-    const m = shared.misses.get(key);
-    if (m && m.until > t && m.count >= limit) {
-      throw new UserError("กรอกเลขเคสผิดหลายครั้งเกินไป กรุณารอ 15 นาทีแล้วลองใหม่", 429, field);
-    }
-  }
+  const limits: Limit[] = [[`ip:${ipOf(req)}`, 10], ["all", 200]];
+  checkMisses(limits, "กรอกเลขเคสผิดหลายครั้งเกินไป กรุณารอ 15 นาทีแล้วลองใหม่", field);
   const code = normalizeCode(input);
   const found = db.cases.find((c) => c.code === code);
   if (found) return found;
-  if (shared.misses.size > 5000) shared.misses.clear();
-  for (const [key] of keys) {
-    const m = shared.misses.get(key);
-    shared.misses.set(key, m && m.until > t ? { ...m, count: m.count + 1 } : { count: 1, until: t + 15 * 60_000 });
-  }
+  addMiss(limits);
   throw new UserError("ไม่พบเลขเคสนี้ กรุณาตรวจสอบอีกครั้ง", 404, field);
 }
 
@@ -1009,9 +1049,9 @@ const json = (data: unknown, init?: ResponseInit) =>
   Response.json(data, { ...init, headers: { "Cache-Control": "no-store", ...init?.headers } });
 
 async function guard(fn: () => Promise<Response>): Promise<Response> {
-  // กันเผลอเปิดใช้จริงทั้งที่ล็อกอินยังเป็นแบบจำลอง
-  if (process.env.NODE_ENV === "production" && process.env.HRCC_DEMO !== "1") {
-    return json({ error: "เวอร์ชันนี้ใช้ทดลองในเครื่องเท่านั้น" }, { status: 503 });
+  // บนเว็บจริงห้ามเก็บข้อมูลลงเครื่อง
+  if (PRODUCTION && !google) {
+    return json({ error: "ระบบยังตั้งค่าไม่ครบ ผู้ดูแลระบบต้องใส่ค่า GOOGLE_* ทั้ง 4 ค่าในที่วางระบบ แล้ว deploy ใหม่" }, { status: 503 });
   }
   try {
     return await fn();
@@ -1073,21 +1113,24 @@ export async function POST(req: NextRequest) {
       }
 
       case "hrLogin": {
-        const email = String(body.email ?? "");
+        requireHrSetup();
+        const limits: Limit[] = [[`login:${ipOf(req)}`, 10]];
+        checkMisses(limits, "เข้าสู่ระบบผิดหลายครั้งเกินไป กรุณารอ 15 นาทีแล้วลองใหม่");
+        const email = String(body.email ?? "").trim().toLowerCase();
+        const passwordOk = DEMO_LOGIN || same(String(body.password ?? ""), HR_PASSWORD);
         const state = await withDb((db) => {
-          if (!db.settings.hrEmails.includes(email)) throw new UserError("อีเมลนี้ไม่มีสิทธิ์เข้าหน้า HR", 403);
-          return hrState(db, email);
+          if (passwordOk && db.settings.hrEmails.includes(email)) return hrState(db, email);
+          addMiss(limits);
+          throw new UserError("อีเมลหรือรหัสผ่านไม่ถูกต้อง", 403);
         }, false);
-        const token = randomBytes(32).toString("hex");
-        for (const [k, s] of shared.sessions) if (s.expires < Date.now()) shared.sessions.delete(k);
-        shared.sessions.set(token, { email, expires: Date.now() + 8 * 3600_000 });
-        return json(state, { headers: { "Set-Cookie": `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800` } });
+        return json(state, { headers: { "Set-Cookie": sessionCookie(createSession(email), SESSION_SECONDS) } });
       }
       case "hrLogout":
-        shared.sessions.delete(req.cookies.get(COOKIE)?.value ?? "");
-        return json({ ok: true }, { headers: { "Set-Cookie": `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0` } });
+        return json({ ok: true }, { headers: { "Set-Cookie": sessionCookie("", 0) } });
       case "hrDemoAccounts":
-        return json({ emails: await withDb((db) => db.settings.hrEmails, false) });
+        // บนเว็บจริงไม่บอกว่าอีเมลไหนมีสิทธิ์
+        requireHrSetup();
+        return json({ emails: DEMO_LOGIN ? await withDb((db) => db.settings.hrEmails, false) : null });
       case "hrState":
         return json(await withDb((db) => hrState(db, requireHr(req, db)), false));
       case "hrAction":

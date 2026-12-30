@@ -46,6 +46,21 @@ npm run google:setup
 
 เสร็จแล้วปิดและเปิด `npm run dev` ใหม่ แล้วเปิดหน้าเว็บ 1 ครั้ง ระบบจะสร้าง 4 แท็บให้
 
+## 5. ตั้งค่าบน Vercel
+
+1. เปิดโปรเจกต์ใน Vercel ไปที่ **Settings > Environment Variables**
+2. เพิ่ม 5 ค่านี้ 4 ค่าแรกคัดลอกจาก `.env.local` ในเครื่อง
+   - `GOOGLE_CLIENT_ID`
+   - `GOOGLE_CLIENT_SECRET`
+   - `GOOGLE_REFRESH_TOKEN`
+   - `GOOGLE_SHEET_ID`
+   - `HR_PASSWORD` ตั้งเอง อย่างน้อย 12 ตัวอักษร เดายาก และไม่ซ้ำกับรหัสผ่านอื่น
+3. กดบันทึก แล้วไปที่ **Deployments** กด **Redeploy** ค่าใหม่มีผลเฉพาะ deploy ใหม่
+
+เข้าหน้า HR ด้วยอีเมลที่อยู่ในแท็บ "ตั้งค่า" ของ Sheet กับรหัสผ่านนี้
+
+ช่วงที่ Google ยังเป็น Testing ให้รัน `npm run google:setup` ใหม่ทุก 7 วัน แล้วแก้ `GOOGLE_REFRESH_TOKEN` บน Vercel และ Redeploy
+
 ## การใช้งาน Sheet
 
 - **แก้เองได้:** แท็บ "ประเภทความผิด" (มีผลภายใน 5 นาที) และอีเมล HR ในแท็บ "ตั้งค่า"
