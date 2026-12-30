@@ -750,7 +750,6 @@ function publicCase(c: Case) {
 function hrCase(db: Db, c: Case) {
   return {
     ...publicCase(c),
-    code: undefined, // HR ไม่ต้องเห็นเลขเคส กดส่งซ้ำให้หัวหน้าได้
     email: c.email,
     refId: c.refId,
     createdAt: c.createdAt,

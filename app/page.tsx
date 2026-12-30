@@ -228,11 +228,11 @@ function CodeInput({ id, value, onChange, error }: { id: string; value: string; 
 /* ---------- ฟอร์มยื่นคำร้อง (ใช้ทั้งยื่นใหม่และแก้ตามที่ HR ขอ) ---------- */
 
 type Values = Record<
-  "name" | "email" | "email2" | "employee" | "dept" | "category" | "categoryOther" | "detail" | "refCode",
+  "name" | "email" | "employee" | "dept" | "category" | "categoryOther" | "detail" | "refCode",
   string
 >;
-const EMPTY: Values = { name: "", email: "", email2: "", employee: "", dept: "", category: "", categoryOther: "", detail: "", refCode: "" };
-const ORDER = ["name", "email", "email2", "employee", "dept", "category", "categoryOther", "detail", "file", "refCode"];
+const EMPTY: Values = { name: "", email: "", employee: "", dept: "", category: "", categoryOther: "", detail: "", refCode: "" };
+const ORDER = ["name", "email", "employee", "dept", "category", "categoryOther", "detail", "file", "refCode"];
 
 function ComplaintForm({ categories, editing, onDone }: { categories: string[]; editing?: Case; onDone: (res: Response) => Promise<void> }) {
   const [values, setValues] = useState<Values>(
@@ -263,8 +263,6 @@ function ComplaintForm({ categories, editing, onDone }: { categories: string[]; 
       case "email":
         if (editing) return "";
         return !v ? "กรุณากรอกอีเมล" : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? "" : "รูปแบบอีเมลไม่ถูกต้อง";
-      case "email2":
-        return editing || v.toLowerCase() === values.email.trim().toLowerCase() ? "" : "อีเมลไม่ตรงกับช่องด้านบน";
       case "employee":
         return v ? "" : "กรุณากรอกชื่อหรือรหัสพนักงาน";
       case "dept":
@@ -353,9 +351,6 @@ function ComplaintForm({ categories, editing, onDone }: { categories: string[]; 
           </Field>
           <Field {...field("email")} label="อีเมลหัวหน้า" hint="ใช้ส่งเลขเคสและแจ้งเตือน">
             <input {...bind("email")} type="email" inputMode="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" maxLength={254} />
-          </Field>
-          <Field {...field("email2")} label="ยืนยันอีเมลอีกครั้ง">
-            <input {...bind("email2")} type="email" inputMode="email" autoComplete="off" autoCapitalize="none" autoCorrect="off" maxLength={254} />
           </Field>
         </>
       )}

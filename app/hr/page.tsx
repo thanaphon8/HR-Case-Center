@@ -8,6 +8,7 @@ type FileInfo = { v: number; name: string; size: number; at: string };
 type Status = "REVIEW" | "APPROVAL" | "REPLY" | "FINAL" | "DONE" | "FIX" | "REJECTED" | "CANCELLED";
 type Case = {
   id: string;
+  code: string;
   status: Status;
   endedStep: number | null;
   name: string;
@@ -284,6 +285,83 @@ function ActionDialog({ action, item, rejectReasons, onClose, onDone, onExpired 
   );
 }
 
+/* ---------- ประวัติแบบ 5 ขั้น ---------- */
+
+type Event = Case["history"][number];
+const STEPS = ["ยื่นคำร้อง", "HR ตรวจสอบ", "HR อนุมัติออกใบสอบสวน", "รับทราบและตอบกลับ", "เสร็จสิ้น"];
+const CURRENT: Record<Exclude<Status, "REJECTED" | "CANCELLED">, number> = { FIX: 1, REVIEW: 2, APPROVAL: 3, REPLY: 4, FINAL: 5, DONE: 6 };
+// การกระทำที่ทำให้เคสย้ายขั้น: เกิดที่ขั้นไหน (0 = ขั้นที่เคสอยู่ตอนนั้น) และไปขั้นไหนต่อ
+const MOVES: Record<string, [at: number, next: number]> = {
+  "ยื่นคำร้อง": [1, 2],
+  "ส่งข้อมูลที่แก้ไขแล้ว": [1, 2],
+  "ผ่านการตรวจสอบ": [2, 3],
+  "อนุมัติออกใบสอบสวน": [3, 4],
+  "ส่งใบสอบสวนกลับ": [4, 5],
+  "ขอแก้ไขเอกสาร": [5, 4],
+  "ขอข้อมูลเพิ่ม": [0, 1],
+};
+
+function groupBySteps(history: Event[]): Event[][] {
+  const groups: Event[][] = STEPS.map(() => []);
+  let step = 1;
+  // หลังบ้านส่งมาใหม่สุดก่อน จึงกลับเป็นเก่าไปใหม่
+  for (const h of [...history].reverse()) {
+    const [at, next] = MOVES[h.action] ?? [0, 0];
+    groups[(at || step) - 1].push(h);
+    step = next || step;
+  }
+  return groups;
+}
+
+function Timeline({ item }: { item: Case }) {
+  const groups = groupBySteps(item.history);
+  const ended = item.status === "REJECTED" || item.status === "CANCELLED";
+  const current = item.status === "REJECTED" || item.status === "CANCELLED" ? (item.endedStep ?? 1) : CURRENT[item.status];
+  return (
+    <ol className="pt-2">
+      {STEPS.map((title, i) => {
+        const n = i + 1;
+        const done = n < current;
+        const active = n === current;
+        const [dot, mark, word] = done
+          ? ["bg-main text-white", "✓", "เสร็จแล้ว"]
+          : active && item.status === "REJECTED"
+            ? ["bg-bad text-white", "✕", "ปฏิเสธ"]
+            : active && item.status === "CANCELLED"
+              ? ["bg-off text-white", "–", "ยกเลิก"]
+              : active && (item.status === "FIX" || item.status === "REPLY")
+                ? ["bg-gold text-deep", "!", "รอหัวหน้าดำเนินการ"]
+                : active
+                  ? ["border-2 border-main bg-white text-main", n, "รอ HR ดำเนินการ"]
+                  : [ended ? "bg-[#ECEEED] text-off" : "bg-soft text-main", n, "ยังไม่ถึงขั้นนี้"];
+        return (
+          <li key={title} className="relative pb-6 pl-14" aria-current={active ? "step" : undefined}>
+            {n < STEPS.length && <span className={`absolute top-10 bottom-0 left-[19px] w-0.5 ${done ? "bg-main" : "bg-line"}`} aria-hidden />}
+            <span className={`absolute top-0 left-0 grid size-10 place-items-center rounded-full font-semibold ${dot}`} aria-hidden>
+              {mark}
+            </span>
+            <h3 className="pt-1.5 font-semibold text-main">{title}</h3>
+            <p className="text-sm text-muted">{word}</p>
+            {groups[i].length > 0 && (
+              <ul className="mt-2 space-y-2">
+                {groups[i].map((h, k) => (
+                  <li key={k} className="rounded-2xl border border-line px-4 py-2.5 text-sm">
+                    <p className="font-medium">{h.action}</p>
+                    {h.reason && <p className="break-words whitespace-pre-wrap">{h.reason}</p>}
+                    <p className="break-words text-muted">
+                      {h.by} · {formatDate(h.at)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 /* ---------- รายละเอียดเคส ---------- */
 
 function Detail({ item, onAction, onBack }: { item: Case; onAction: (a: Action) => void; onBack: () => void }) {
@@ -297,7 +375,6 @@ function Detail({ item, onAction, onBack }: { item: Case; onAction: (a: Action) 
     ...(item.refId ? ([["อ้างอิงเคสเดิม", item.refId]] as [string, string][]) : []),
     ["รายละเอียด", item.detail],
   ];
-  const ended = item.status === "DONE" || item.status === "CANCELLED" || item.status === "REJECTED";
   return (
     <article className="rounded-3xl border border-line p-5">
       <button type="button" onClick={onBack} className="mb-2 min-h-12 text-main underline lg:hidden">
@@ -306,6 +383,9 @@ function Detail({ item, onAction, onBack }: { item: Case; onAction: (a: Action) 
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-xl font-semibold text-main">เคส {item.id}</h2>
+          <p className="text-sm">
+            <span className="text-muted">เลขเคส</span> {item.code}
+          </p>
           <p className="text-sm text-muted">{STATUS[item.status].step}</p>
         </div>
         <Tag status={item.status} />
@@ -353,19 +433,9 @@ function Detail({ item, onAction, onBack }: { item: Case; onAction: (a: Action) 
           ))}
         </div>
       </details>
-      <details className="border-t border-line pt-2" open={ended}>
+      <details className="border-t border-line pt-2" open>
         <summary className="flex min-h-12 items-center font-medium text-main">▾ ประวัติ ({item.history.length})</summary>
-        <ol className="space-y-3 pb-2">
-          {item.history.map((h, i) => (
-            <li key={i} className="border-l-2 border-line pl-3 text-sm">
-              <p className="font-medium">{h.action}</p>
-              {h.reason && <p className="break-words whitespace-pre-wrap">{h.reason}</p>}
-              <p className="break-words text-muted">
-                {h.by} · {formatDate(h.at)}
-              </p>
-            </li>
-          ))}
-        </ol>
+        <Timeline item={item} />
       </details>
     </article>
   );
@@ -573,7 +643,7 @@ export default function HrPage() {
   const list = state.cases.filter(
     (c) =>
       (filter === "all" || STATUS[c.status].group === filter) &&
-      [c.id, c.name, c.employee, c.dept, formatDate(c.createdAt)].some((v) => v.toLowerCase().includes(q)),
+      [c.id, c.code, c.name, c.employee, c.dept, formatDate(c.createdAt)].some((v) => v.toLowerCase().includes(q)),
   );
   const item = state.cases.find((c) => c.id === selected);
 
@@ -634,7 +704,7 @@ export default function HrPage() {
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   aria-label="ค้นหาเคส"
-                  placeholder="ค้นหารหัสเคส ชื่อหัวหน้า พนักงาน แผนก หรือวันที่"
+                  placeholder="ค้นหารหัสหรือเลขเคส ชื่อหัวหน้า พนักงาน แผนก หรือวันที่"
                   className={`${input} rounded-full!`}
                 />
                 <div className="my-3 flex flex-wrap gap-2">
@@ -656,6 +726,7 @@ export default function HrPage() {
                       >
                         <span className="min-w-0">
                           <span className="block font-medium text-main">{c.id}</span>
+                          <span className="block text-sm">{c.code}</span>
                           <span className="block truncate text-sm">{c.employee}</span>
                           <span className="block truncate text-sm text-muted">
                             {c.categories.join(", ")} · {c.dept}
