@@ -1,6 +1,7 @@
 "use client";
 
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 /* ---------- ข้อมูลและการเรียกหลังบ้าน ---------- */
 
@@ -144,46 +145,241 @@ function Label({ text, children }: { text: string; children: ReactNode }) {
   );
 }
 
-function FileRow({ data, name, note }: { data: Record<string, unknown>; name: string; note: string }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+/* ---------- ดู PDF ซ้อนในหน้าเดิม ปุ่มย้อนกลับของมือถือจึงแค่ปิดไฟล์ ---------- */
 
-  async function open() {
-    const tab = window.open("", "_blank");
-    setBusy(true);
-    setError("");
-    try {
-      const url = URL.createObjectURL(await (await request({ action: "hrFile", ...data })).blob());
-      if (tab) tab.location.href = url;
-      else {
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = name;
-        a.click();
+// ไฟล์สแกนบางแบบต้องใช้ตัวถอดภาพ โหลดเฉพาะเมื่อเจอไฟล์แบบนั้น
+class PdfDecoders {
+  async fetch({ filename }: { filename: string }) {
+    const url = {
+      "jbig2.wasm": new URL("pdfjs-dist/wasm/jbig2.wasm", import.meta.url),
+      "openjpeg.wasm": new URL("pdfjs-dist/wasm/openjpeg.wasm", import.meta.url),
+    }[filename];
+    const res = url && (await fetch(url));
+    if (!res?.ok) throw new Error(`โหลด ${filename} ไม่ได้`);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+}
+
+// ตัวอ่าน PDF ไฟล์ใหญ่ โหลดเมื่อเปิดดูครั้งแรกเท่านั้น
+async function readPdf(blob: Blob): Promise<PDFDocumentProxy> {
+  const pdf = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  pdf.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url).toString();
+  const data = new Uint8Array(await blob.arrayBuffer());
+  return pdf.getDocument({ data, BinaryDataFactory: PdfDecoders, useWorkerFetch: false }).promise;
+}
+
+// เพิ่มประวัติ 1 ชั้นตอนกดเปิด ให้ปุ่มย้อนกลับมาถอยชั้นนี้แทนการออกจากหน้า
+// เรียกผ่าน prototype เพราะ Next.js ครอบ pushState ไว้ และจะโหลดหน้าใหม่เมื่อกดไปข้างหน้า
+const pushPdfHistory = () => History.prototype.pushState.call(window.history, null, "");
+
+function PdfPage({ doc, n, width }: { doc: PDFDocumentProxy; n: number; width: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [ratio, setRatio] = useState(1.414);
+  const [near, setNear] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const watch = new IntersectionObserver(([e]) => setNear(e.isIntersecting), { rootMargin: "800px" });
+    watch.observe(ref.current!);
+    return () => watch.disconnect();
+  }, []);
+
+  // วาดเฉพาะหน้าที่อยู่ใกล้จอ และคืนหน่วยความจำเมื่อเลื่อนพ้น
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!near || !canvas) return;
+    let stop = () => {};
+    let stopped = false;
+    (async () => {
+      const page = await doc.getPage(n);
+      if (stopped) return;
+      const base = page.getViewport({ scale: 1 });
+      const height = (width * base.height) / base.width;
+      setRatio(base.height / base.width);
+      const sharp = Math.min(window.devicePixelRatio || 1, 3, Math.sqrt(8_000_000 / (width * height)));
+      const viewport = page.getViewport({ scale: (width / base.width) * sharp });
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      const task = page.render({ canvas, viewport });
+      stop = () => task.cancel();
+      await task.promise;
+      setFailed(false);
+    })().catch(() => {
+      if (!stopped) setFailed(true);
+    });
+    return () => {
+      stopped = true;
+      stop();
+      canvas.width = 0;
+      canvas.height = 0;
+    };
+  }, [doc, n, width, near]);
+
+  return (
+    <div className="relative mx-auto mb-3 bg-white shadow" style={{ width, height: width * ratio }}>
+      <canvas ref={ref} role="img" aria-label={`หน้า ${n} จาก ${doc.numPages}`} className="block size-full" />
+      {failed && <p className="absolute inset-0 grid place-items-center p-4 text-center text-bad">แสดงหน้านี้ไม่ได้ กรุณากดดาวน์โหลด</p>}
+    </div>
+  );
+}
+
+const ZOOMS = [1, 1.5, 2, 3];
+
+function PdfViewer({ name, load, onClose }: { name: string; load: () => Promise<Blob>; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const area = useRef<HTMLDivElement>(null);
+  const leaving = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  const [blob, setBlob] = useState<Blob | null>(null);
+  const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
+  const [error, setError] = useState("");
+  const [width, setWidth] = useState(0);
+  const [zoom, setZoom] = useState(0);
+  const loadFile = useEffectEvent(load);
+  const closed = useEffectEvent(onClose);
+
+  // ทุกทางออกผ่านปุ่มย้อนกลับของเบราว์เซอร์ทางเดียว ประวัติจึงไม่ค้าง
+  function leave() {
+    if (leaving.current) return;
+    leaving.current = true;
+    window.history.back();
+  }
+
+  useEffect(() => {
+    const box = dialog.current!;
+    box.showModal();
+    document.documentElement.style.overflow = "hidden"; // ไม่ให้หน้าเดิมเลื่อนตาม
+    const onBack = () => closed();
+    window.addEventListener("popstate", onBack);
+    const size = new ResizeObserver(([e]) => setWidth(Math.floor(Math.min(e.contentRect.width, 900))));
+    size.observe(area.current!);
+    return () => {
+      window.removeEventListener("popstate", onBack);
+      size.disconnect();
+      box.close();
+      document.documentElement.style.overflow = "";
+    };
+  }, []);
+
+  useEffect(() => {
+    let stopped = false;
+    let opened: PDFDocumentProxy | null = null;
+    (async () => {
+      const file = await loadFile();
+      if (stopped) return;
+      setBlob(file);
+      try {
+        opened = await readPdf(file);
+      } catch (e) {
+        console.error(e);
+        throw new Error("แสดงไฟล์นี้ในหน้าเว็บไม่ได้ กรุณากดดาวน์โหลดเพื่อเปิดดู");
       }
-      setTimeout(() => URL.revokeObjectURL(url), 10 * 60_000);
-    } catch (e) {
-      tab?.close();
-      setError(messageOf(e));
-    }
-    setBusy(false);
+      if (stopped) void opened.loadingTask.destroy();
+      else setDoc(opened);
+    })().catch((e) => {
+      if (!stopped) setError(messageOf(e));
+    });
+    return () => {
+      stopped = true;
+      void opened?.loadingTask.destroy();
+    };
+  }, [attempt]);
+
+  function save() {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  const round = "grid size-12 shrink-0 place-items-center rounded-full bg-deep text-xl disabled:opacity-50";
+  return (
+    <dialog
+      ref={dialog}
+      aria-label={name}
+      onCancel={(e) => {
+        e.preventDefault();
+        leave();
+      }}
+      onClose={() => {
+        if (dialog.current && !dialog.current.open) leave();
+      }}
+      className="m-0 h-dvh max-h-none w-full max-w-none bg-main text-ink"
+    >
+      <div className="flex h-full flex-col">
+        <header className="flex items-center gap-2 px-4 py-3 text-white">
+          <button type="button" onClick={leave} aria-label="ปิดไฟล์ กลับหน้าเดิม" className={round}>
+            <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M15 5l-7 7 7 7" />
+            </svg>
+          </button>
+          <span className="min-w-0 flex-1 px-1">
+            <span className="block truncate font-medium">{name}</span>
+            <span className="block text-xs text-mint">HR Case Center</span>
+          </span>
+          <button type="button" onClick={() => setZoom(zoom - 1)} disabled={!doc || zoom === 0} aria-label="ย่อ" className={round}>
+            −
+          </button>
+          <button type="button" onClick={() => setZoom(zoom + 1)} disabled={!doc || zoom === ZOOMS.length - 1} aria-label="ขยาย" className={round}>
+            +
+          </button>
+          <button type="button" onClick={save} disabled={!blob} aria-label="ดาวน์โหลด" className={round}>
+            <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M12 4v11m-5-5l5 5 5-5M5 20h14" />
+            </svg>
+          </button>
+        </header>
+        <div ref={area} className="flex-1 overflow-auto overscroll-contain bg-line p-3">
+          {error ? (
+            <div role="alert" className="mx-auto max-w-sm py-16 text-center">
+              <p className="mb-4 text-bad">{error}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setError("");
+                  setAttempt(attempt + 1);
+                }}
+                className="min-h-12 rounded-full bg-main px-8 font-medium text-white"
+              >
+                ลองใหม่
+              </button>
+            </div>
+          ) : doc && width ? (
+            Array.from({ length: doc.numPages }, (_, i) => <PdfPage key={i} doc={doc} n={i + 1} width={width * ZOOMS[zoom]} />)
+          ) : (
+            <p role="status" className="py-16 text-center text-muted">
+              กำลังโหลดไฟล์…
+            </p>
+          )}
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+function FileRow({ data, name, note }: { data: Record<string, unknown>; name: string; note: string }) {
+  const [viewing, setViewing] = useState(false);
+  const load = async () => (await request({ action: "hrFile", ...data })).blob();
+
+  function open() {
+    pushPdfHistory();
+    setViewing(true);
   }
 
   return (
     <div>
-      <button type="button" onClick={open} disabled={busy} className="flex w-full items-center gap-3 rounded-2xl border border-line p-2.5 text-left hover:bg-soft">
+      <button type="button" onClick={open} className="flex w-full items-center gap-3 rounded-2xl border border-line p-2.5 text-left hover:bg-soft">
         <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-soft text-xs font-semibold text-main">PDF</span>
         <span className="min-w-0 flex-1">
           <span className="block font-medium break-words text-main">{name}</span>
           <span className="block text-sm text-muted">{note}</span>
         </span>
-        <span className="shrink-0 text-sm text-main underline">{busy ? "กำลังโหลด…" : error ? "ลองใหม่" : "เปิดดู"}</span>
+        <span className="shrink-0 text-sm text-main underline">เปิดดู</span>
       </button>
-      {error && (
-        <p role="alert" className="mt-1 text-sm text-bad">
-          {error}
-        </p>
-      )}
+      {viewing && <PdfViewer name={name} load={load} onClose={() => setViewing(false)} />}
     </div>
   );
 }
@@ -595,8 +791,8 @@ function Login({ note, onLogin }: { note: string; onLogin: (s: State) => void })
 /* ---------- หน้าเว็บ ---------- */
 
 const FILTERS = [
-  ["all", "ทั้งหมด"],
   ["hr", "รอ HR"],
+  ["all", "ทั้งหมด"],
   ["boss", "รอหัวหน้า"],
   ["ended", "จบแล้ว"],
 ] as const;
@@ -612,7 +808,7 @@ export default function HrPage() {
   const [loginNote, setLoginNote] = useState("");
   const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
   const [tab, setTab] = useState<(typeof TABS)[number][0]>("cases");
-  const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
+  const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("hr");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
   const [action, setAction] = useState<Action | null>(null);
@@ -742,7 +938,7 @@ export default function HrPage() {
                     </button>
                   ))}
                 </div>
-                {list.length === 0 && <p className="py-10 text-center text-muted">{state.cases.length ? "ไม่พบเคสที่ตรงกับการค้นหา" : "ยังไม่มีเคส"}</p>}
+                {list.length === 0 && <p className="py-10 text-center text-muted">{!state.cases.length ? "ยังไม่มีเคส" : q ? "ไม่พบเคสที่ตรงกับการค้นหา ลองเลือก \"ทั้งหมด\"" : "ไม่มีเคสในกลุ่มนี้"}</p>}
                 <ul className="space-y-2.5">
                   {list.map((c) => (
                     <li key={c.id}>
