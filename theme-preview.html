@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HR Case Center – ตัวอย่างธีม</title>
+<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--main:#0E7A4B;--deep:#07472C;--gold:#FFC533;--soft:#E6F4EC;--line:#DCE8E1;--text:#1E2F27;--muted:#5A6B62;--ok:#0E7A4B;--bad:#B3261E}
+*{box-sizing:border-box}
+body{margin:0;padding:32px 20px 56px;background:#DCE5E0;color:var(--text);font:400 15px/1.6 Prompt,"Leelawadee UI",sans-serif}
+h1,h2,h3,p{margin:0}
+.note{max-width:1180px;margin:0 auto 24px}
+.note h1{font-size:22px;font-weight:600}
+.screens{max-width:1180px;margin:auto;display:flex;flex-wrap:wrap;gap:32px 28px;justify-content:center;align-items:flex-start}
+figure{margin:0;width:360px;max-width:100%}
+figcaption{font-weight:500;margin-bottom:8px}
+.phone{height:800px;border-radius:32px;overflow:hidden;background:var(--main);display:flex;flex-direction:column}
+.btn{display:block;width:100%;min-height:50px;border:0;border-radius:99px;background:var(--main);color:#fff;font:500 16px Prompt,"Leelawadee UI",sans-serif}
+.btn.gold{background:var(--gold);color:var(--deep)}
+.hint{color:var(--muted);font-size:13.5px;margin:6px 0 14px}
+.btn.line{background:#fff;color:var(--main);border:1.5px solid var(--main)}
+/* home */
+.home{text-align:center}.hero{flex:1;color:#fff;padding:40px 24px 20px;display:flex;flex-direction:column}.home .sheet{flex:none;padding:24px}
+.brand{font-size:30px;font-weight:600;line-height:1.3}.brand b{color:#C4EDD5;font-weight:600}
+.home .art{margin:auto;width:210px}
+.home .track{display:flex;gap:8px;margin:8px 0 14px}
+.home input{flex:1;min-width:0;height:50px;border:1px solid #B9CCC1;border-radius:99px;padding:0 20px;font:400 15px Prompt,sans-serif;color:var(--text)}
+.home .track .btn{width:auto;padding:0 22px}
+.home label{display:block;text-align:left;margin-top:22px;font-size:14px}
+/* inner */
+.bar{display:flex;align-items:center;gap:14px;color:#fff;padding:24px 20px 18px;font-weight:500;font-size:16px}
+.back{width:36px;height:36px;border-radius:50%;background:var(--deep);display:grid;place-items:center;flex:none}
+.sheet{flex:1;overflow:auto;background:#fff;border-radius:26px 26px 0 0;padding:24px 20px}
+.head{text-align:center;margin-bottom:20px}
+.head h2,.main h2{font-size:20px;font-weight:600;color:var(--main);line-height:1.4}
+.muted{color:var(--muted);font-size:13.5px}
+.field{margin-bottom:14px}.field span{display:block;font-weight:500;margin-bottom:4px;font-size:14px}
+.box{border:1px solid #B9CCC1;border-radius:14px;padding:10px 14px;min-height:46px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.box.area{min-height:80px;align-items:flex-start}
+.file{display:flex;gap:12px;align-items:center;border:1px solid var(--line);border-radius:16px;padding:12px}
+.file i{width:44px;height:44px;flex:none;border-radius:12px;background:var(--soft);color:var(--main);display:grid;place-items:center;font:600 12px Prompt,sans-serif}
+.file strong{display:block;font-weight:500;color:var(--main);line-height:1.4}
+/* steps */
+.steps{list-style:none;margin:0;padding:0}
+.steps>li{position:relative;padding:0 0 20px 52px}
+.steps>li:not(:last-child)::before{content:"";position:absolute;left:17px;top:36px;bottom:0;width:2px;background:var(--line)}
+.steps>li.done:not(:last-child)::before{background:var(--ok)}
+.dot{position:absolute;left:0;top:0;width:36px;height:36px;border-radius:50%;background:var(--soft);color:var(--main);display:grid;place-items:center;font-weight:600}
+.done>.dot{background:var(--ok);color:#fff}.act>.dot{background:var(--gold);color:var(--deep)}
+.steps h3{font-size:15.5px;font-weight:600;color:var(--main);padding-top:4px}
+.sub{margin:8px 0;display:flex;gap:10px;align-items:flex-start;font-size:14px}
+.sub::before{content:"";width:12px;height:12px;margin-top:6px;flex:none;border-radius:50%;border:3px solid var(--main)}
+.steps .btn{margin-top:10px;min-height:46px;font-size:15px}
+/* hr */
+.hr{width:100%}
+.desk{border-radius:24px;overflow:hidden;background:var(--main)}
+.desk .sheet{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:24px}
+.case{border:1px solid var(--line);border-radius:16px;padding:12px 16px;margin-top:10px;display:flex;justify-content:space-between;gap:12px;align-items:center}
+.case.on{border:2px solid var(--main);background:#F4FAF6}
+.case strong{font-weight:500;color:var(--main)}
+.tag{border-radius:99px;padding:3px 12px;font-size:13px;white-space:nowrap;background:var(--soft);color:var(--main)}
+.tag.g{background:var(--gold);color:var(--deep)}.tag.ok{background:var(--main);color:#fff}.tag.bad{background:#FBE9E7;color:var(--bad)}
+.main{border:1px solid var(--line);border-radius:18px;padding:20px}
+dl{display:grid;grid-template-columns:120px 1fr;gap:6px 12px;margin:14px 0}dt{color:var(--muted)}dd{margin:0}
+.acts{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}.acts .btn{width:auto;flex:1 1 130px;min-height:46px;font-size:15px}
+.acts .no{color:var(--bad);border-color:var(--bad)}
+@media(max-width:760px){.desk .sheet{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<div class="note"><h1>ตัวอย่างธีม HR Case Center</h1><p>ภาพร่างเพื่อดูสี ฟอนต์ และการจัดวาง ปุ่มยังกดใช้งานไม่ได้ ข้อมูลทั้งหมดเป็นข้อมูลสมมติ</p></div>
+<div class="screens">
+
+<figure><figcaption>1. หน้าแรก</figcaption>
+<div class="phone home">
+  <div class="hero"><div class="brand">HR <b>Case Center</b></div>
+  <p>ระบบใบร้องเรียนและสอบสวน</p>
+  <svg class="art" viewBox="0 0 230 230" aria-hidden="true"><circle cx="115" cy="115" r="112" fill="#fff" opacity=".07"/><circle cx="115" cy="115" r="88" fill="#fff" opacity=".1"/><rect x="72" y="52" width="86" height="118" rx="12" fill="#fff"/><rect x="86" y="72" width="40" height="8" rx="4" fill="#0E7A4B"/><g fill="#CFE6D9"><rect x="86" y="92" width="58" height="6" rx="3"/><rect x="86" y="106" width="58" height="6" rx="3"/><rect x="86" y="120" width="36" height="6" rx="3"/></g><circle cx="154" cy="158" r="25" fill="#C4EDD5"/><path d="M143 158l8 8 15-16" fill="none" stroke="#07472C" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+  <div class="sheet"><button class="btn line">1. ดาวน์โหลดแบบฟอร์ม (PDF)</button>
+  <p class="hint">ปริ้นไปเขียนให้เรียบร้อย แล้วสแกนเป็น PDF</p>
+  <button class="btn">2. ขอออกใบร้องเรียน</button>
+  <label for="c">ติดตามสถานะด้วยเลขเคส</label>
+  <div class="track"><input id="c" placeholder="HR-XXXXXXXX"><button class="btn">ค้นหา</button></div>
+  <p class="muted">ลืมเลขเคส? ติดต่อ HR</p></div>
+</div></figure>
+
+<figure><figcaption>2. ฟอร์มยื่นคำร้อง (บางส่วน)</figcaption>
+<div class="phone"><div class="bar"><span class="back">‹</span>ขอออกใบร้องเรียน</div>
+<div class="sheet"><div class="head"><h2>รายละเอียดคำร้อง</h2><p class="muted">กรุณากรอกข้อมูลให้ครบถ้วน</p></div>
+  <div class="field"><span>พนักงานที่ถูกร้องเรียน</span><div class="box">พนักงาน ตัวอย่าง (E-0000)</div></div>
+  <div class="field"><span>ประเภทความผิด</span><div class="box">วาจา <span style="margin:0">▾</span></div><p class="muted">ถ้าผิดหลายด้าน ให้เลือกความผิดหลัก</p></div>
+  <div class="field"><span>รายละเอียด</span><div class="box area">ใช้ถ้อยคำไม่สุภาพกับเพื่อนร่วมงาน</div></div>
+  <div class="field"><span>ไฟล์คำร้อง</span><div class="file"><i>PDF</i><div><strong>ใบร้องเรียน.pdf</strong><span class="muted" style="margin:0;font-weight:400">1.2 MB · แตะเพื่อเปลี่ยนไฟล์</span></div></div><p class="muted" style="margin-top:6px">ยังไม่มีแบบฟอร์ม? <u>ดาวน์โหลดที่นี่</u></p></div>
+  <button class="btn" style="margin-top:20px">ส่งคำร้อง</button>
+</div></div></figure>
+
+<figure><figcaption>3. หน้าติดตามสถานะ</figcaption>
+<div class="phone"><div class="bar"><span class="back">‹</span>ติดตามสถานะ</div>
+<div class="sheet"><div class="head"><h2>HR-7K2M9QXA</h2><p class="muted">รอหัวหน้าส่งใบสอบสวนกลับ</p></div>
+  <ol class="steps">
+    <li class="done"><span class="dot">✓</span><h3>ยื่นคำร้อง</h3><p class="sub">วาจา</p><p class="muted">ใช้ถ้อยคำไม่สุภาพกับเพื่อนร่วมงาน</p><div class="file" style="margin-top:8px;padding:8px"><i>PDF</i><strong>คำร้อง.pdf</strong></div></li>
+    <li class="done"><span class="dot">✓</span><h3>HR ตรวจสอบ</h3><p class="muted">ผ่านการตรวจสอบ</p></li>
+    <li class="done"><span class="dot">✓</span><h3>HR อนุมัติออกใบสอบสวน</h3><button class="btn line">ดาวน์โหลดแบบฟอร์ม</button></li>
+    <li class="act"><span class="dot">!</span><h3>รับทราบและตอบกลับ</h3><p class="muted">ปริ้น กรอก แล้วอัปโหลดกลับ</p><button class="btn">อัปโหลดใบสอบสวน</button></li>
+    <li><span class="dot">5</span><h3>เสร็จสิ้น</h3><p class="muted">รอดำเนินการ</p></li>
+  </ol>
+</div></div></figure>
+
+<figure class="hr"><figcaption>4. หน้า HR (จอคอมพิวเตอร์)</figcaption>
+<div class="desk"><div class="bar"><span class="brand" style="font-size:20px">HR <b>Case Center</b></span><span>รายการเคส</span></div>
+<div class="sheet"><div><div class="box muted" style="border-radius:99px">ค้นหาเลขเคส ชื่อหัวหน้า หรือพนักงาน</div>
+  <div class="case on"><div><strong>2027-0004</strong><p class="muted">ทรัพย์สิน · ฝ่ายคลังสินค้า</p></div><span class="tag">รอตรวจสอบ</span></div>
+  <div class="case"><div><strong>2027-0003</strong><p class="muted">วาจา · ฝ่ายขาย</p></div><span class="tag g">รอหัวหน้า</span></div>
+  <div class="case"><div><strong>2027-0002</strong><p class="muted">เวลาทำงาน · ฝ่ายบริการ</p></div><span class="tag ok">เสร็จสิ้น</span></div>
+  <div class="case"><div><strong>2027-0001</strong><p class="muted">อื่นๆ · ฝ่ายขาย</p></div><span class="tag bad">ปฏิเสธ</span></div></div>
+ <div class="main"><h2>เคส 2027-0004</h2><p class="muted">ขั้นที่ 2: HR ตรวจสอบ</p>
+  <dl><dt>หัวหน้า</dt><dd>หัวหน้า ตัวอย่าง</dd><dt>พนักงาน</dt><dd>พนักงาน ตัวอย่าง</dd><dt>ประเภท</dt><dd>ทรัพย์สิน</dd><dt>รายละเอียด</dt><dd>ทำอุปกรณ์ของบริษัทเสียหาย</dd></dl>
+  <div class="file"><i>PDF</i><strong>คำร้อง_v1.pdf</strong></div>
+  <div class="acts"><button class="btn">ผ่าน</button><button class="btn line">ขอข้อมูลเพิ่ม</button><button class="btn line no">ปฏิเสธ</button></div></div>
+</div></div></figure>
+</div>
+</body></html>

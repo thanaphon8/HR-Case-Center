@@ -1,0 +1,676 @@
+"use client";
+
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+
+/* ---------- ข้อมูลและการเรียกหลังบ้าน ---------- */
+
+type FileInfo = { v: number; name: string; size: number; at: string };
+type Status = "REVIEW" | "APPROVAL" | "REPLY" | "FINAL" | "DONE" | "FIX" | "REJECTED" | "CANCELLED";
+type Case = {
+  id: string;
+  status: Status;
+  endedStep: number | null;
+  name: string;
+  email: string;
+  employee: string;
+  dept: string;
+  categories: string[];
+  categoryOther: string;
+  detail: string;
+  refId: string | null;
+  notice: { kind: string; reason: string; at: string } | null;
+  createdAt: string;
+  updatedAt: string;
+  complaintFiles: FileInfo[];
+  replyFiles: FileInfo[];
+  history: { at: string; by: string; action: string; reason: string }[];
+};
+type State = {
+  email: string;
+  cases: Case[];
+  forms: { kind: "complaint" | "investigation"; name: string; sample: boolean; at: string }[];
+  outbox: { at: string; to: string; subject: string; body: string }[];
+  rejectReasons: string[];
+};
+
+class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status = 0,
+  ) {
+    super(message);
+  }
+}
+
+async function request(data: Record<string, unknown>, file?: File): Promise<Response> {
+  let res: Response;
+  try {
+    if (file) {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(data)) form.set(k, String(v));
+      form.set("file", file);
+      res = await fetch("/api", { method: "POST", body: form });
+    } else {
+      res = await fetch("/api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+    }
+  } catch {
+    throw new ApiError("เชื่อมต่อไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่");
+  }
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new ApiError(err?.error ?? "ระบบขัดข้อง กรุณาลองใหม่อีกครั้ง", res.status);
+  }
+  return res;
+}
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : "เกิดข้อผิดพลาด กรุณาลองใหม่");
+const formatDate = (iso: string) =>
+  new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" }).format(new Date(iso));
+
+/* ---------- สถานะและปุ่มที่ใช้ได้ในแต่ละขั้น ---------- */
+
+const STATUS: Record<Status, { label: string; step: string; tag: string; group: "hr" | "boss" | "ended" }> = {
+  REVIEW: { label: "รอตรวจสอบ", step: "ขั้นที่ 2: HR ตรวจสอบ", tag: "bg-soft text-main", group: "hr" },
+  APPROVAL: { label: "รออนุมัติ", step: "ขั้นที่ 3: HR อนุมัติออกใบสอบสวน", tag: "bg-soft text-main", group: "hr" },
+  FINAL: { label: "รอตรวจเอกสาร", step: "ขั้นที่ 5: ตรวจใบสอบสวนที่ส่งกลับ", tag: "bg-soft text-main", group: "hr" },
+  FIX: { label: "รอหัวหน้าแก้ไข", step: "ขั้นที่ 1: รอหัวหน้าแก้ไขข้อมูล", tag: "bg-gold text-deep", group: "boss" },
+  REPLY: { label: "รอหัวหน้าส่งกลับ", step: "ขั้นที่ 4: รอหัวหน้าส่งใบสอบสวน", tag: "bg-gold text-deep", group: "boss" },
+  DONE: { label: "เสร็จสิ้น", step: "ปิดเคสเรียบร้อยแล้ว", tag: "bg-main text-white", group: "ended" },
+  REJECTED: { label: "ปฏิเสธ", step: "จบเคส: ปฏิเสธ", tag: "bg-[#FBE9E7] text-bad", group: "ended" },
+  CANCELLED: { label: "ยกเลิก", step: "จบเคส: ยกเลิก", tag: "bg-[#ECEEED] text-off", group: "ended" },
+};
+
+type Action = {
+  do: string;
+  label: string;
+  style: "main" | "line" | "bad";
+  title: string;
+  info: string;
+  reason?: boolean;
+  confirm: string;
+};
+const A = {
+  pass: { do: "pass", label: "ผ่าน", style: "main", title: "ผ่านการตรวจสอบ", info: "เคสจะไปขั้นที่ 3 รออนุมัติ", confirm: "ยืนยันว่าผ่าน" },
+  approve: { do: "approve", label: "อนุมัติ", style: "main", title: "อนุมัติออกใบสอบสวน", info: "หัวหน้าจะดาวน์โหลดใบสอบสวนได้ และได้รับเมลแจ้ง", confirm: "ยืนยันอนุมัติ" },
+  askInfo: { do: "askInfo", label: "ขอข้อมูลเพิ่ม", style: "line", title: "ขอข้อมูลเพิ่ม", info: "เคสกลับไปขั้นที่ 1 ให้หัวหน้าแก้แล้วส่งใหม่ จากนั้นเริ่มตรวจที่ขั้น 2", reason: true, confirm: "ส่งกลับให้หัวหน้า" },
+  reject: { do: "reject", label: "ปฏิเสธ", style: "bad", title: "ปฏิเสธคำร้อง", info: "เคสจะจบทันที หัวหน้าแก้ไขต่อไม่ได้ และจะเห็นเหตุผลนี้", reason: true, confirm: "ยืนยันปฏิเสธ" },
+  close: { do: "close", label: "ปิดเคส", style: "main", title: "ปิดเคส", info: "ยืนยันว่าเอกสารถูกต้องครบถ้วน สถานะจะเป็นเสร็จสิ้น", confirm: "ยืนยันปิดเคส" },
+  askFix: { do: "askFix", label: "ขอแก้ไขเอกสาร", style: "line", title: "ขอแก้ไขเอกสาร", info: "เคสกลับไปขั้นที่ 4 ให้หัวหน้าอัปโหลดใบสอบสวนใหม่", reason: true, confirm: "ส่งกลับให้หัวหน้า" },
+  cancel: { do: "cancel", label: "ยกเลิกเคส", style: "bad", title: "ยกเลิกเคส", info: "เคสจะจบทันทีและเปิดกลับไม่ได้ หัวหน้าจะเห็นเหตุผลนี้", reason: true, confirm: "ยืนยันยกเลิกเคส" },
+  reopen: { do: "reopen", label: "เปิดเคสกลับ", style: "line", title: "เปิดเคสกลับ", info: "เคสกลับไปขั้นที่ถูกปฏิเสธ", reason: true, confirm: "ยืนยันเปิดเคสกลับ" },
+  resend: { do: "resend", label: "ส่งเลขเคสอีกครั้ง", style: "line", title: "ส่งเลขเคสอีกครั้ง", info: "ส่งไปที่อีเมลที่บันทึกในเคสเท่านั้น", reason: true, confirm: "ส่งเลขเคส" },
+  newCode: { do: "newCode", label: "ออกเลขใหม่", style: "line", title: "ออกเลขเคสใหม่", info: "เลขเดิมใช้ไม่ได้ทันที เลขใหม่ส่งไปที่อีเมลในเคส", reason: true, confirm: "ออกเลขใหม่" },
+  owner: { do: "owner", label: "แก้ผู้ดูแลเคส", style: "line", title: "แก้ผู้ดูแลเคสและอีเมล", info: "ยืนยันตัวตนหัวหน้าก่อนแก้ ระบบจะส่งเลขเคสไปที่อีเมลใหม่", reason: true, confirm: "บันทึก" },
+} satisfies Record<string, Action>;
+
+const STEP_ACTIONS: Record<Status, Action[]> = {
+  REVIEW: [A.pass, A.askInfo, A.reject],
+  APPROVAL: [A.approve, A.askInfo, A.reject],
+  FINAL: [A.close, A.askFix],
+  FIX: [A.cancel],
+  REPLY: [A.cancel],
+  REJECTED: [A.reopen],
+  DONE: [],
+  CANCELLED: [],
+};
+
+/* ---------- ชิ้นส่วนหน้าจอ ---------- */
+
+const btn = "inline-flex min-h-12 items-center justify-center rounded-full px-5 text-center font-medium transition-colors disabled:opacity-60";
+const STYLE = {
+  main: `${btn} bg-main text-white hover:bg-deep`,
+  line: `${btn} border-[1.5px] border-main bg-white text-main hover:bg-soft`,
+  bad: `${btn} border-[1.5px] border-bad bg-white text-bad hover:bg-[#FBE9E7]`,
+};
+const input = "block min-h-12 w-full rounded-2xl border border-edge bg-white px-4 py-2.5 text-base text-ink placeholder:text-muted";
+
+const Tag = ({ status }: { status: Status }) => (
+  <span className={`shrink-0 rounded-full px-3 py-0.5 text-sm ${STATUS[status].tag}`}>{STATUS[status].label}</span>
+);
+
+function Label({ text, children }: { text: string; children: ReactNode }) {
+  return (
+    <label className="block">
+      <span className="mb-1 block font-medium">{text}</span>
+      {children}
+    </label>
+  );
+}
+
+function FileRow({ data, name, note }: { data: Record<string, unknown>; name: string; note: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function open() {
+    const tab = window.open("", "_blank");
+    setBusy(true);
+    setError("");
+    try {
+      const url = URL.createObjectURL(await (await request({ action: "hrFile", ...data })).blob());
+      if (tab) tab.location.href = url;
+      else {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        a.click();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 10 * 60_000);
+    } catch (e) {
+      tab?.close();
+      setError(messageOf(e));
+    }
+    setBusy(false);
+  }
+
+  return (
+    <div>
+      <button type="button" onClick={open} disabled={busy} className="flex w-full items-center gap-3 rounded-2xl border border-line p-2.5 text-left hover:bg-soft">
+        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-soft text-xs font-semibold text-main">PDF</span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium break-words text-main">{name}</span>
+          <span className="block text-sm text-muted">{note}</span>
+        </span>
+        <span className="shrink-0 text-sm text-main underline">{busy ? "กำลังโหลด…" : error ? "ลองใหม่" : "เปิดดู"}</span>
+      </button>
+      {error && (
+        <p role="alert" className="mt-1 text-sm text-bad">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ---------- หน้าต่างยืนยัน ---------- */
+
+function ActionDialog({ action, item, rejectReasons, onClose, onDone, onExpired }: { action: Action; item: Case; rejectReasons: string[]; onClose: () => void; onDone: (s: State, message: string) => void; onExpired: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+
+  async function send(form: FormData) {
+    const data = Object.fromEntries(form) as Record<string, unknown>;
+    if (action.do === "owner") data.renew = form.get("renew") === "on";
+    setBusy(true);
+    setError("");
+    try {
+      const res = await request({ ...data, action: "hrAction", id: item.id, do: action.do });
+      onDone(await res.json(), `${action.title}: เคส ${item.id} เรียบร้อยแล้ว`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) return onExpired();
+      setError(messageOf(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={ref}
+      onClose={onClose}
+      onCancel={(e) => busy && e.preventDefault()}
+      aria-labelledby="dialog-title"
+      className="m-auto w-[min(32rem,calc(100%-2rem))] rounded-3xl bg-white p-6 text-ink backdrop:bg-black/50"
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy) send(new FormData(e.currentTarget));
+        }}
+        className="space-y-4"
+      >
+        <div>
+          <h2 id="dialog-title" className="text-xl font-semibold text-main">
+            {action.title}
+          </h2>
+          <p className="text-sm text-muted">
+            เคส {item.id} · {action.info}
+          </p>
+        </div>
+        {action.do === "owner" && (
+          <>
+            <Label text="ชื่อหัวหน้า">
+              <input name="name" defaultValue={item.name} required maxLength={200} className={input} />
+            </Label>
+            <Label text="อีเมล">
+              <input name="email" type="email" defaultValue={item.email} required maxLength={254} className={input} />
+            </Label>
+            <label className="flex min-h-12 items-center gap-3">
+              <input name="renew" type="checkbox" className="size-5 shrink-0 accent-main" />
+              <span>ออกเลขเคสใหม่ด้วย (เลือกเมื่อเปลี่ยนเป็นหัวหน้าคนใหม่)</span>
+            </label>
+          </>
+        )}
+        {action.do === "reject" && (
+          <Label text="เหตุผลที่ปฏิเสธ">
+            <select name="reasonType" required defaultValue="" className={input}>
+              <option value="" disabled>
+                เลือกเหตุผล
+              </option>
+              {rejectReasons.map((r) => (
+                <option key={r}>{r}</option>
+              ))}
+            </select>
+          </Label>
+        )}
+        {action.reason && (
+          <Label text={action.do === "reject" ? "คำอธิบายถึงหัวหน้า" : ["askInfo", "askFix", "cancel"].includes(action.do) ? "เหตุผล (หัวหน้าจะเห็นข้อความนี้)" : "เหตุผล (บันทึกในประวัติ)"}>
+            <textarea name="reason" required rows={3} maxLength={2000} className={`${input} field-sizing-content max-h-60 min-h-24`} />
+          </Label>
+        )}
+        {error && (
+          <p role="alert" className="rounded-2xl border border-bad bg-[#FBE9E7] px-4 py-3 text-sm text-bad">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-3">
+          <button className={`${action.style === "bad" ? `${btn} bg-bad text-white hover:opacity-90` : STYLE.main} flex-1`} disabled={busy}>
+            {busy ? "กำลังบันทึก…" : action.confirm}
+          </button>
+          <button type="button" className={`${STYLE.line} flex-1`} disabled={busy} onClick={() => ref.current?.close()}>
+            กลับ
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+/* ---------- รายละเอียดเคส ---------- */
+
+function Detail({ item, onAction, onBack }: { item: Case; onAction: (a: Action) => void; onBack: () => void }) {
+  const rows: [string, string][] = [
+    ["หัวหน้า", item.name],
+    ["อีเมล", item.email],
+    ["พนักงาน", item.employee],
+    ["แผนก", item.dept],
+    ["ประเภท", item.categories.map((c) => (c === "อื่นๆ" ? `อื่นๆ: ${item.categoryOther}` : c)).join(", ")],
+    ["ยื่นเมื่อ", formatDate(item.createdAt)],
+    ...(item.refId ? ([["อ้างอิงเคสเดิม", item.refId]] as [string, string][]) : []),
+    ["รายละเอียด", item.detail],
+  ];
+  const ended = item.status === "DONE" || item.status === "CANCELLED" || item.status === "REJECTED";
+  return (
+    <article className="rounded-3xl border border-line p-5">
+      <button type="button" onClick={onBack} className="mb-2 min-h-12 text-main underline lg:hidden">
+        ‹ กลับไปรายการเคส
+      </button>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-xl font-semibold text-main">เคส {item.id}</h2>
+          <p className="text-sm text-muted">{STATUS[item.status].step}</p>
+        </div>
+        <Tag status={item.status} />
+      </div>
+      {item.notice && (
+        <div className="mt-3 rounded-2xl border border-edge bg-[#F4FAF6] px-4 py-3 text-sm">
+          <p className="font-medium">
+            {item.notice.kind} · {formatDate(item.notice.at)}
+          </p>
+          <p className="break-words whitespace-pre-wrap">{item.notice.reason}</p>
+        </div>
+      )}
+      <dl className="my-4 grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <dt className="text-muted">{k}</dt>
+            <dd className="break-words whitespace-pre-wrap">{v}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="space-y-2">
+        {[...item.complaintFiles].reverse().map((f) => (
+          <FileRow key={`c${f.v}`} data={{ id: item.id, kind: "complaint", v: f.v }} name={f.name} note={`ใบร้องเรียน v${f.v} · ${formatDate(f.at)}`} />
+        ))}
+        {[...item.replyFiles].reverse().map((f) => (
+          <FileRow key={`r${f.v}`} data={{ id: item.id, kind: "reply", v: f.v }} name={f.name} note={`ใบสอบสวนที่กรอกแล้ว v${f.v} · ${formatDate(f.at)}`} />
+        ))}
+      </div>
+      {STEP_ACTIONS[item.status].length > 0 && (
+        <div className="mt-5 flex flex-wrap gap-3">
+          {STEP_ACTIONS[item.status].map((a) => (
+            <button key={a.do} type="button" className={`${STYLE[a.style]} flex-1 whitespace-nowrap`} onClick={() => onAction(a)}>
+              {a.label}
+            </button>
+          ))}
+        </div>
+      )}
+      <details className="mt-5 border-t border-line pt-2">
+        <summary className="flex min-h-12 items-center font-medium text-main">▾ เลขเคสและผู้ดูแล</summary>
+        <div className="flex flex-wrap gap-3 pb-2">
+          {[A.resend, A.newCode, A.owner].map((a) => (
+            <button key={a.do} type="button" className={STYLE.line} onClick={() => onAction(a)}>
+              {a.label}
+            </button>
+          ))}
+        </div>
+      </details>
+      <details className="border-t border-line pt-2" open={ended}>
+        <summary className="flex min-h-12 items-center font-medium text-main">▾ ประวัติ ({item.history.length})</summary>
+        <ol className="space-y-3 pb-2">
+          {item.history.map((h, i) => (
+            <li key={i} className="border-l-2 border-line pl-3 text-sm">
+              <p className="font-medium">{h.action}</p>
+              {h.reason && <p className="break-words whitespace-pre-wrap">{h.reason}</p>}
+              <p className="break-words text-muted">
+                {h.by} · {formatDate(h.at)}
+              </p>
+            </li>
+          ))}
+        </ol>
+      </details>
+    </article>
+  );
+}
+
+/* ---------- แท็บแบบฟอร์มและเมลจำลอง ---------- */
+
+function Forms({ state, onDone, onExpired }: { state: State; onDone: (s: State, message: string) => void; onExpired: () => void }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+
+  async function upload(kind: string, name: string, file: File) {
+    setError("");
+    if (file.size > 10 * 1024 * 1024) return setError("ไฟล์ใหญ่เกิน 10 MB");
+    setBusy(kind);
+    try {
+      onDone(await (await request({ action: "hrUploadForm", kind }, file)).json(), `เปลี่ยนแบบฟอร์ม${name}เรียบร้อยแล้ว`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) return onExpired();
+      setError(messageOf(e));
+    }
+    setBusy("");
+  }
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-4">
+      <p className="text-sm text-muted">เคสที่อนุมัติไปแล้วยังใช้ใบสอบสวนเวอร์ชันเดิมตอนที่อนุมัติ</p>
+      {error && (
+        <p role="alert" className="rounded-2xl border border-bad bg-[#FBE9E7] px-4 py-3 text-sm text-bad">
+          {error}
+        </p>
+      )}
+      {state.forms.map((f) => (
+        <section key={f.kind} className="space-y-3 rounded-3xl border border-line p-5">
+          <h2 className="text-lg font-semibold text-main">{f.name}</h2>
+          <p className="text-sm text-muted">{f.kind === "complaint" ? "หัวหน้าดาวน์โหลดจากหน้าแรก" : "หัวหน้าดาวน์โหลดได้หลัง HR อนุมัติ (ขั้นที่ 3)"}</p>
+          {f.sample && <p className="rounded-2xl border border-gold bg-[#FFF8E3] px-4 py-2 text-sm">ตอนนี้เป็นไฟล์ตัวอย่าง กรุณาอัปโหลดแบบฟอร์มจริง</p>}
+          <FileRow data={{ kind: `${f.kind}Form` }} name={`${f.name}.pdf`} note={`ใช้ตั้งแต่ ${formatDate(f.at)}`} />
+          <label className={`${STYLE.line} w-full cursor-pointer focus-within:outline-3 focus-within:outline-offset-2 focus-within:outline-gold`}>
+            {busy === f.kind ? "กำลังอัปโหลด…" : "เปลี่ยนไฟล์ PDF"}
+            <input
+              type="file"
+              accept="application/pdf,.pdf"
+              className="sr-only"
+              disabled={!!busy}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) upload(f.kind, f.name, file);
+              }}
+            />
+          </label>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function Outbox({ state }: { state: State }) {
+  return (
+    <div className="mx-auto max-w-2xl space-y-3">
+      <p className="rounded-2xl border border-gold bg-[#FFF8E3] px-4 py-3 text-sm">
+        เวอร์ชันทดลองไม่ส่งเมลจริง หน้านี้แสดงเมลที่ระบบจะส่ง และจะเอาออกเมื่อเชื่อม Gmail
+      </p>
+      {state.outbox.length === 0 && <p className="py-8 text-center text-muted">ยังไม่มีเมล</p>}
+      {state.outbox.map((m, i) => (
+        <section key={i} className="rounded-2xl border border-line p-4">
+          <h2 className="font-medium break-words text-main">{m.subject}</h2>
+          <p className="text-sm break-words text-muted">
+            ถึง {m.to} · {formatDate(m.at)}
+          </p>
+          <p className="mt-2 break-words whitespace-pre-wrap">{m.body}</p>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/* ---------- เข้าสู่ระบบ (จำลอง) ---------- */
+
+function Login({ note, onLogin }: { note: string; onLogin: (s: State) => void }) {
+  const [emails, setEmails] = useState<string[]>([]);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    request({ action: "hrDemoAccounts" })
+      .then((r) => r.json())
+      .then((d) => setEmails(d.emails))
+      .catch((e) => setError(messageOf(e)));
+  }, []);
+
+  return (
+    <div className="grid min-h-dvh place-items-center bg-main px-5 py-10">
+      <main className="w-full max-w-md rounded-3xl bg-white p-7 text-center">
+        <h1 className="text-2xl font-semibold text-main">HR Case Center</h1>
+        <p className="mb-5 text-muted">เข้าสู่ระบบสำหรับ HR</p>
+        <p className="mb-5 rounded-2xl border border-gold bg-[#FFF8E3] px-4 py-3 text-left text-sm">
+          เวอร์ชันทดลอง: เลือกบัญชีเพื่อเข้าได้เลยโดยไม่มีรหัสผ่าน ห้ามใส่ข้อมูลเคสจริง ตอนใช้จริงจะเข้าด้วยบัญชี Google
+        </p>
+        {(error || note) && (
+          <p role="alert" className="mb-4 text-sm text-bad">
+            {error || note}
+          </p>
+        )}
+        <div className="space-y-3">
+          {emails.map((email) => (
+            <button
+              key={email}
+              type="button"
+              className={`${STYLE.line} w-full`}
+              onClick={async () => {
+                setError("");
+                try {
+                  onLogin(await (await request({ action: "hrLogin", email })).json());
+                } catch (e) {
+                  setError(messageOf(e));
+                }
+              }}
+            >
+              {email}
+            </button>
+          ))}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+/* ---------- หน้าเว็บ ---------- */
+
+const FILTERS = [
+  ["all", "ทั้งหมด"],
+  ["hr", "รอ HR"],
+  ["boss", "รอหัวหน้า"],
+  ["ended", "จบแล้ว"],
+] as const;
+const TABS = [
+  ["cases", "รายการเคส"],
+  ["forms", "แบบฟอร์ม"],
+  ["outbox", "เมลจำลอง"],
+] as const;
+
+export default function HrPage() {
+  const [state, setState] = useState<State | null>(null);
+  const [ready, setReady] = useState(false);
+  const [loginNote, setLoginNote] = useState("");
+  const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [tab, setTab] = useState<(typeof TABS)[number][0]>("cases");
+  const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState("");
+  const [action, setAction] = useState<Action | null>(null);
+
+  const expired = useCallback(() => {
+    setState(null);
+    setAction(null);
+    setLoginNote("หมดเวลาเข้าใช้งาน กรุณาเข้าสู่ระบบอีกครั้ง");
+  }, []);
+
+  // โหลดตอนเปิดหน้า และโหลดใหม่เมื่อกลับมาที่หน้านี้
+  useEffect(() => {
+    let signedIn = false;
+    const load = () =>
+      request({ action: "hrState" })
+        .then((r) => r.json())
+        .then((s: State) => {
+          signedIn = true;
+          setState(s);
+        })
+        .catch((e) => {
+          if (e instanceof ApiError && e.status === 401) {
+            if (signedIn) expired();
+          } else setMessage({ text: messageOf(e), bad: true });
+        })
+        .finally(() => setReady(true));
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    load();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [expired]);
+
+  const done = (s: State, text: string) => {
+    setState(s);
+    setAction(null);
+    setMessage({ text });
+  };
+
+  if (!ready) return <p className="grid min-h-dvh place-items-center text-muted">กำลังโหลด…</p>;
+  if (!state) {
+    return (
+      <Login
+        note={loginNote || (message?.bad ? message.text : "")}
+        onLogin={(s) => {
+          setState(s);
+          setMessage(null);
+          setLoginNote("");
+        }}
+      />
+    );
+  }
+
+  const q = query.trim().toLowerCase();
+  const list = state.cases.filter(
+    (c) =>
+      (filter === "all" || STATUS[c.status].group === filter) &&
+      [c.id, c.name, c.employee, c.dept, formatDate(c.createdAt)].some((v) => v.toLowerCase().includes(q)),
+  );
+  const item = state.cases.find((c) => c.id === selected);
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-main">
+      <header className="mx-auto flex w-full max-w-7xl flex-wrap items-center gap-x-6 gap-y-1 px-5 py-3 text-white">
+        <h1 className="text-xl font-semibold">
+          HR <span className="text-mint">Case Center</span>
+        </h1>
+        <nav className="order-last flex w-full gap-1 md:order-none md:w-auto" aria-label="เมนู HR">
+          {TABS.map(([key, label]) => (
+            <button key={key} type="button" aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)} className={`min-h-12 rounded-full px-4 ${tab === key ? "bg-deep font-medium" : "hover:bg-deep/50"}`}>
+              {label}
+            </button>
+          ))}
+        </nav>
+        <span className="ml-auto text-sm break-all">{state.email}</span>
+        <button
+          type="button"
+          className="min-h-12 text-sm underline"
+          onClick={async () => {
+            try {
+              await request({ action: "hrLogout" });
+              setState(null);
+              setSelected("");
+            } catch (e) {
+              setMessage({ text: messageOf(e), bad: true });
+            }
+          }}
+        >
+          ออกจากระบบ
+        </button>
+      </header>
+      <main className="flex-1 rounded-t-[28px] bg-white px-5 py-6">
+        <div className="mx-auto max-w-7xl">
+          <div role="status">
+            {message && (
+              <p className={`mb-4 flex items-center justify-between gap-3 rounded-2xl px-4 py-1 text-sm ${message.bad ? "bg-[#FBE9E7] text-bad" : "bg-soft text-deep"}`}>
+                {message.text}
+                <button type="button" className="min-h-12 shrink-0 px-2 underline" onClick={() => setMessage(null)}>
+                  ปิด
+                </button>
+              </p>
+            )}
+          </div>
+          {tab === "forms" && <Forms state={state} onDone={done} onExpired={expired} />}
+          {tab === "outbox" && <Outbox state={state} />}
+          {tab === "cases" && (
+            <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+              <section aria-label="รายการเคส" className={item ? "hidden lg:block" : ""}>
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  aria-label="ค้นหาเคส"
+                  placeholder="ค้นหารหัสเคส ชื่อหัวหน้า พนักงาน แผนก หรือวันที่"
+                  className={`${input} rounded-full!`}
+                />
+                <div className="my-3 flex flex-wrap gap-2">
+                  {FILTERS.map(([key, label]) => (
+                    <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)} className={`min-h-12 rounded-full border px-4 text-sm ${filter === key ? "border-main bg-main text-white" : "border-edge text-main hover:bg-soft"}`}>
+                      {label} ({key === "all" ? state.cases.length : state.cases.filter((c) => STATUS[c.status].group === key).length})
+                    </button>
+                  ))}
+                </div>
+                {list.length === 0 && <p className="py-10 text-center text-muted">{state.cases.length ? "ไม่พบเคสที่ตรงกับการค้นหา" : "ยังไม่มีเคส"}</p>}
+                <ul className="space-y-2.5">
+                  {list.map((c) => (
+                    <li key={c.id}>
+                      <button
+                        type="button"
+                        aria-current={c.id === selected ? "true" : undefined}
+                        onClick={() => setSelected(c.id)}
+                        className={`flex w-full items-center justify-between gap-3 rounded-2xl border-2 px-4 py-3 text-left ${c.id === selected ? "border-main bg-[#F4FAF6]" : "border-line hover:bg-soft"}`}
+                      >
+                        <span className="min-w-0">
+                          <span className="block font-medium text-main">{c.id}</span>
+                          <span className="block truncate text-sm">{c.employee}</span>
+                          <span className="block truncate text-sm text-muted">
+                            {c.categories.join(", ")} · {c.dept}
+                          </span>
+                        </span>
+                        <Tag status={c.status} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+              {item ? (
+                <Detail key={item.id} item={item} onAction={setAction} onBack={() => setSelected("")} />
+              ) : (
+                <p className="hidden rounded-3xl border border-dashed border-edge p-10 text-center text-muted lg:block">เลือกเคสเพื่อดูรายละเอียด</p>
+              )}
+            </div>
+          )}
+        </div>
+      </main>
+      {action && item && <ActionDialog action={action} item={item} rejectReasons={state.rejectReasons} onClose={() => setAction(null)} onDone={done} onExpired={expired} />}
+    </div>
+  );
+}

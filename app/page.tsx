@@ -1,69 +1,896 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+/* ---------- ข้อมูลและการเรียกหลังบ้าน ---------- */
+
+type FileInfo = { name: string; size: number; at: string };
+type Case = {
+  id: string;
+  code: string;
+  status: "REVIEW" | "APPROVAL" | "REPLY" | "FINAL" | "DONE" | "FIX" | "REJECTED" | "CANCELLED";
+  endedStep: number | null;
+  name: string;
+  employee: string;
+  dept: string;
+  categories: string[];
+  categoryOther: string;
+  detail: string;
+  notice: { kind: string; reason: string; at: string } | null;
+  stepDates: Record<string, string>;
+  complaintFile: FileInfo | null;
+  replyFile: FileInfo | null;
+};
+
+const MAX_FILE = 10 * 1024 * 1024;
+const FORM_URL = "/api?form=complaint";
+
+class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly field?: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request(data: Record<string, string>, file?: File | null): Promise<Response> {
+  let res: Response;
+  try {
+    if (file) {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(data)) form.set(k, v);
+      form.set("file", file);
+      res = await fetch("/api", { method: "POST", body: form });
+    } else {
+      res = await fetch("/api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+    }
+  } catch {
+    throw new ApiError("เชื่อมต่อไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่ ข้อมูลที่กรอกยังอยู่");
+  }
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new ApiError(err?.error ?? "ระบบขัดข้อง กรุณาลองใหม่อีกครั้ง", err?.field);
+  }
+  return res;
+}
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : "เกิดข้อผิดพลาด กรุณาลองใหม่");
+
+// รหัสคำขอ ส่งซ้ำด้วยรหัสเดิมจะไม่เกิดเคสซ้ำ
+const makeId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+const formatDate = (iso: string) =>
+  new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" }).format(new Date(iso));
+const formatSize = (n: number) =>
+  n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+
+async function checkPdf(file: File): Promise<string> {
+  if (file.size > MAX_FILE) return "ไฟล์ใหญ่เกิน 10 MB";
+  const head = await file.slice(0, 5).text().catch(() => "");
+  return head === "%PDF-" ? "" : "รับเฉพาะไฟล์ PDF";
+}
+
+/* ---------- สลับหน้าด้วย # เพื่อให้ปุ่มย้อนกลับของมือถือใช้ได้ ---------- */
+
+function subscribeHash(cb: () => void) {
+  window.addEventListener("hashchange", cb);
+  return () => window.removeEventListener("hashchange", cb);
+}
+const useHash = () => useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => "");
+const go = (view: string) => {
+  window.location.hash = view;
+  window.scrollTo(0, 0);
+};
+
+/* ---------- ชิ้นส่วนหน้าจอ ---------- */
+
+const btn =
+  "flex min-h-12 w-full items-center justify-center gap-2 rounded-full px-6 text-center font-medium transition-colors disabled:opacity-60";
+const btnMain = `${btn} bg-main text-white hover:bg-deep`;
+const btnLine = `${btn} border-[1.5px] border-main bg-white text-main hover:bg-soft`;
+const input =
+  "block min-h-12 w-full rounded-2xl border bg-white px-4 py-2.5 text-base text-ink placeholder:text-muted";
+const borderOf = (error?: string) => (error ? "border-bad" : "border-edge");
+
+function Brand({ className = "" }: { className?: string }) {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+    <span className={`font-semibold ${className}`}>
+      HR <span className="text-mint">Case Center</span>
+    </span>
+  );
+}
+
+function Screen({ title, heading, sub, children }: { title: string; heading: string; sub?: string; children: ReactNode }) {
+  return (
+    <div className="flex min-h-dvh flex-col bg-main">
+      <header className="mx-auto flex w-full max-w-xl items-center gap-3 px-5 py-4 text-white">
+        <button
+          type="button"
+          onClick={() => go("")}
+          aria-label="กลับหน้าแรก"
+          className="grid size-12 shrink-0 place-items-center rounded-full bg-deep"
+        >
+          <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M15 5l-7 7 7 7" />
+          </svg>
+        </button>
+        <span className="font-medium">{title}</span>
+        <Brand className="ml-auto text-sm" />
+      </header>
+      <main className="flex-1 rounded-t-[28px] bg-white px-5 pt-7 pb-40">
+        <div className="mx-auto max-w-xl">
+          <div className="mb-6 text-center">
+            <h1 className="text-xl font-semibold break-words text-main">{heading}</h1>
+            {sub && <p className="text-sm text-muted">{sub}</p>}
+          </div>
+          {children}
         </div>
       </main>
     </div>
+  );
+}
+
+function Field({ id, label, error, hint, children }: { id: string; label: string; error?: string; hint?: ReactNode; children: ReactNode }) {
+  return (
+    <div id={`field-${id}`} className="mb-5 scroll-mt-6">
+      <label htmlFor={id} className="mb-1 block font-medium">
+        {label}
+      </label>
+      {children}
+      {error && (
+        <p id={`${id}-error`} role="alert" className="mt-1 text-sm text-bad">
+          {error}
+        </p>
+      )}
+      {hint && <div className="mt-1 text-sm text-muted">{hint}</div>}
+    </div>
+  );
+}
+
+function Alert({ children }: { children: ReactNode }) {
+  return (
+    <p role="alert" className="mb-4 rounded-2xl border border-bad bg-[#FBE9E7] px-4 py-3 text-sm text-bad">
+      {children}
+    </p>
+  );
+}
+
+function PdfIcon() {
+  return <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-soft text-xs font-semibold text-main">PDF</span>;
+}
+
+function FilePicker({
+  id,
+  file,
+  onPick,
+  error,
+  emptyText = "แตะเพื่อเลือกไฟล์ PDF",
+}: {
+  id: string;
+  file: File | null;
+  onPick: (file: File | null, error: string) => void;
+  error?: string;
+  emptyText?: string;
+}) {
+  return (
+    <div className={`relative flex min-h-16 items-center gap-3 rounded-2xl border p-3 focus-within:outline-3 focus-within:outline-offset-2 focus-within:outline-gold ${borderOf(error)}`}>
+      <PdfIcon />
+      <span className="min-w-0">
+        <span className="block font-medium break-words text-main">{file ? file.name : emptyText}</span>
+        <span className="block text-sm text-muted">
+          {file ? `${formatSize(file.size)} · แตะเพื่อเปลี่ยนไฟล์` : "ไม่เกิน 10 MB แนะนำให้เล็กกว่า 5 MB"}
+        </span>
+      </span>
+      <input
+        id={id}
+        type="file"
+        accept="application/pdf,.pdf"
+        aria-invalid={!!error}
+        aria-describedby={error ? `${id}-error` : undefined}
+        className="absolute inset-0 w-full cursor-pointer text-base opacity-0"
+        onChange={async (e) => {
+          const picked = e.target.files?.[0];
+          e.target.value = "";
+          if (!picked) return;
+          const problem = await checkPdf(picked);
+          onPick(problem ? null : picked, problem);
+        }}
+      />
+    </div>
+  );
+}
+
+function CodeInput({ id, value, onChange, error }: { id: string; value: string; onChange: (v: string) => void; error?: string }) {
+  return (
+    <input
+      id={id}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder="HR-XXXXXXXX"
+      autoCapitalize="characters"
+      autoCorrect="off"
+      autoComplete="off"
+      spellCheck={false}
+      maxLength={30}
+      aria-invalid={!!error}
+      aria-describedby={error ? `${id}-error` : undefined}
+      className={`${input} uppercase placeholder:normal-case ${borderOf(error)}`}
+    />
+  );
+}
+
+/* ---------- ฟอร์มยื่นคำร้อง (ใช้ทั้งยื่นใหม่และแก้ตามที่ HR ขอ) ---------- */
+
+type Values = Record<
+  "name" | "email" | "email2" | "employee" | "dept" | "category" | "categoryOther" | "detail" | "refCode",
+  string
+>;
+const EMPTY: Values = { name: "", email: "", email2: "", employee: "", dept: "", category: "", categoryOther: "", detail: "", refCode: "" };
+const ORDER = ["name", "email", "email2", "employee", "dept", "category", "categoryOther", "detail", "file", "refCode"];
+
+function ComplaintForm({ categories, editing, onDone }: { categories: string[]; editing?: Case; onDone: (res: Response) => Promise<void> }) {
+  const [values, setValues] = useState<Values>(
+    editing
+      ? { ...EMPTY, employee: editing.employee, dept: editing.dept, category: editing.categories[0] ?? "", categoryOther: editing.categoryOther, detail: editing.detail }
+      : EMPTY,
+  );
+  const [file, setFile] = useState<File | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const requestId = useRef("");
+  const prefix = editing ? "fix-" : "new-";
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  function check(key: string): string {
+    const v = (values[key as keyof Values] ?? "").trim();
+    switch (key) {
+      case "name":
+        return editing || v ? "" : "กรุณากรอกชื่อหัวหน้า";
+      case "email":
+        if (editing) return "";
+        return !v ? "กรุณากรอกอีเมล" : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? "" : "รูปแบบอีเมลไม่ถูกต้อง";
+      case "email2":
+        return editing || v.toLowerCase() === values.email.trim().toLowerCase() ? "" : "อีเมลไม่ตรงกับช่องด้านบน";
+      case "employee":
+        return v ? "" : "กรุณากรอกชื่อหรือรหัสพนักงาน";
+      case "dept":
+        return v ? "" : "กรุณากรอกแผนก";
+      case "category":
+        return v ? "" : "กรุณาเลือกประเภทความผิด";
+      case "categoryOther":
+        return values.category !== "อื่นๆ" || v ? "" : "กรุณาระบุประเภทความผิด";
+      case "detail":
+        return v ? "" : "กรุณากรอกรายละเอียด";
+      case "file":
+        return file || editing ? "" : errors.file || "กรุณาแนบไฟล์ PDF";
+      default:
+        return "";
+    }
+  }
+
+  const jumpTo = (key: string) => {
+    document.getElementById(`field-${prefix}${key}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    document.getElementById(prefix + key)?.focus({ preventScroll: true });
+  };
+
+  async function send(e: { preventDefault(): void }) {
+    e.preventDefault();
+    if (busy) return;
+    setFailure("");
+    const found = Object.fromEntries(ORDER.map((k) => [k, check(k)]).filter(([, m]) => m));
+    setErrors(found);
+    const first = ORDER.find((k) => found[k]);
+    if (first) return jumpTo(first);
+
+    setBusy(true);
+    requestId.current ||= makeId();
+    try {
+      const res = await request(
+        {
+          ...values,
+          action: editing ? "resubmit" : "submit",
+          requestId: requestId.current,
+          ...(editing ? { code: editing.code } : {}),
+        },
+        file,
+      );
+      await onDone(res);
+      requestId.current = "";
+      setValues(EMPTY);
+      setFile(null);
+      setDirty(false);
+    } catch (err) {
+      const field = err instanceof ApiError ? err.field : undefined;
+      if (field && ORDER.includes(field)) {
+        setErrors({ [field]: messageOf(err) });
+        jumpTo(field);
+      } else setFailure(messageOf(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const bind = (key: keyof Values) => ({
+    id: prefix + key,
+    value: values[key],
+    "aria-invalid": !!errors[key],
+    "aria-describedby": errors[key] ? `${prefix}${key}-error` : undefined,
+    onChange: (e: { target: { value: string } }) => {
+      setDirty(true);
+      setValues((old) => ({ ...old, [key]: e.target.value }));
+      if (errors[key]) setErrors((old) => ({ ...old, [key]: "" }));
+    },
+    onBlur: () => setErrors((old) => ({ ...old, [key]: check(key) })),
+    // มือถือ: รอคีย์บอร์ดขึ้นก่อน แล้วเลื่อนช่องพร้อมชื่อช่องให้พ้นคีย์บอร์ด
+    onFocus: () => {
+      if (!window.matchMedia("(pointer: coarse)").matches) return;
+      setTimeout(() => document.getElementById(`field-${prefix}${key}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 300);
+    },
+    className: `${input} ${borderOf(errors[key])}`,
+  });
+  const field = (key: string) => ({ id: prefix + key, error: errors[key] });
+
+  return (
+    <form onSubmit={send} noValidate>
+      {!editing && (
+        <>
+          <Field {...field("name")} label="ชื่อหัวหน้าผู้ยื่น">
+            <input {...bind("name")} autoComplete="name" maxLength={200} />
+          </Field>
+          <Field {...field("email")} label="อีเมลหัวหน้า" hint="ใช้ส่งเลขเคสและแจ้งเตือน">
+            <input {...bind("email")} type="email" inputMode="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" maxLength={254} />
+          </Field>
+          <Field {...field("email2")} label="ยืนยันอีเมลอีกครั้ง">
+            <input {...bind("email2")} type="email" inputMode="email" autoComplete="off" autoCapitalize="none" autoCorrect="off" maxLength={254} />
+          </Field>
+        </>
+      )}
+      <Field {...field("employee")} label="ชื่อหรือรหัสพนักงานที่ถูกร้องเรียน">
+        <input {...bind("employee")} autoComplete="off" maxLength={200} />
+      </Field>
+      <Field {...field("dept")} label="แผนกของพนักงาน">
+        <input {...bind("dept")} autoComplete="off" maxLength={200} />
+      </Field>
+      <Field {...field("category")} label="ประเภทความผิด" hint="ถ้าผิดหลายด้าน ให้เลือกความผิดหลัก แล้วเขียนส่วนที่เหลือในรายละเอียด">
+        <select {...bind("category")}>
+          <option value="">เลือกประเภทความผิด</option>
+          {categories.map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </select>
+      </Field>
+      {values.category === "อื่นๆ" && (
+        <Field {...field("categoryOther")} label="ระบุประเภทความผิด">
+          <input {...bind("categoryOther")} autoComplete="off" maxLength={200} />
+        </Field>
+      )}
+      <Field {...field("detail")} label="รายละเอียด">
+        <textarea
+          {...bind("detail")}
+          rows={4}
+          maxLength={5000}
+          className={`${input} field-sizing-content max-h-[40dvh] min-h-32 ${borderOf(errors.detail)}`}
+        />
+      </Field>
+      <Field
+        {...field("file")}
+        label="ใบร้องเรียนที่กรอกแล้ว (PDF)"
+        hint={
+          <>
+            ยังไม่มีแบบฟอร์ม?{" "}
+            <a href={FORM_URL} download className="inline-block py-1 font-medium text-main underline">
+              ดาวน์โหลดที่นี่
+            </a>
+          </>
+        }
+      >
+        <FilePicker
+          id={`${prefix}file`}
+          file={file}
+          error={errors.file}
+          emptyText={editing?.complaintFile ? `ใช้ไฟล์เดิม: ${editing.complaintFile.name} (แตะเพื่อเปลี่ยน)` : undefined}
+          onPick={(picked, problem) => {
+            setDirty(true);
+            setFile(picked);
+            setErrors((old) => ({ ...old, file: problem }));
+          }}
+        />
+      </Field>
+      {!editing && (
+        <Field {...field("refCode")} label="เลขเคสเดิมที่อ้างอิง (ถ้ามี)" hint="ใช้เมื่อยื่นใหม่หลังเคสเดิมถูกปฏิเสธ">
+          <CodeInput
+            id={`${prefix}refCode`}
+            value={values.refCode}
+            error={errors.refCode}
+            onChange={(v) => {
+              setDirty(true);
+              setValues((old) => ({ ...old, refCode: v }));
+              setErrors((old) => ({ ...old, refCode: "" }));
+            }}
+          />
+        </Field>
+      )}
+      {failure && <Alert>{failure}</Alert>}
+      <button className={btnMain} disabled={busy}>
+        {busy ? "กำลังส่ง กรุณารอสักครู่…" : editing ? "ส่งข้อมูลที่แก้ไขแล้ว" : "ส่งคำร้อง"}
+      </button>
+    </form>
+  );
+}
+
+/* ---------- เปิดไฟล์ PDF: โหลดเมื่อกด และเก็บไว้จนกว่าจะปิดหน้า ---------- */
+
+function FileButton({ code, kind, name, label, version, download }: { code: string; kind: string; name: string; label?: string; version: string; download?: boolean }) {
+  const [state, setState] = useState<"" | "busy" | "error">("");
+  const [error, setError] = useState("");
+  const cache = useRef<{ version: string; url: string } | null>(null);
+  useEffect(
+    () => () => {
+      if (cache.current) URL.revokeObjectURL(cache.current.url);
+    },
+    [],
+  );
+
+  async function open() {
+    // เปิดหน้าต่างก่อนโหลด ไม่อย่างนั้นมือถือจะบล็อก
+    const tab = download ? null : window.open("", "_blank");
+    setState("busy");
+    try {
+      if (cache.current?.version !== version) {
+        const blob = await (await request({ action: "file", code, kind })).blob();
+        if (cache.current) URL.revokeObjectURL(cache.current.url);
+        cache.current = { version, url: URL.createObjectURL(blob) };
+      }
+      if (tab) tab.location.href = cache.current!.url;
+      else {
+        const a = document.createElement("a");
+        a.href = cache.current!.url;
+        a.download = name;
+        a.click();
+      }
+      setState("");
+    } catch (e) {
+      tab?.close();
+      setError(messageOf(e));
+      setState("error");
+    }
+  }
+
+  const status = state === "busy" ? "กำลังโหลด…" : state === "error" ? "ลองใหม่" : "";
+  return (
+    <div className="mt-2">
+      {label ? (
+        <button type="button" className={btnLine} onClick={open} disabled={state === "busy"}>
+          {status || label}
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={open}
+          disabled={state === "busy"}
+          className="flex w-full items-center gap-3 rounded-2xl border border-line p-2.5 text-left hover:bg-soft"
+        >
+          <PdfIcon />
+          <span className="min-w-0 flex-1 font-medium break-words text-main">{name}</span>
+          <span className="shrink-0 text-sm text-main underline">{status || "เปิดดู"}</span>
+        </button>
+      )}
+      {state === "error" && (
+        <p role="alert" className="mt-1 text-sm text-bad">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ---------- หน้าติดตามสถานะ ---------- */
+
+const CURRENT = { FIX: 1, REVIEW: 2, APPROVAL: 3, REPLY: 4, FINAL: 5, DONE: 6 } as const;
+const SUMMARY: Record<Case["status"], string> = {
+  FIX: "รอหัวหน้าแก้ไขข้อมูล",
+  REVIEW: "รอ HR ตรวจสอบ",
+  APPROVAL: "รอ HR อนุมัติ",
+  REPLY: "รอหัวหน้าส่งใบสอบสวนกลับ",
+  FINAL: "รอ HR ตรวจเอกสาร",
+  DONE: "เสร็จสิ้น",
+  REJECTED: "คำร้องถูกปฏิเสธ",
+  CANCELLED: "เคสถูกยกเลิก",
+};
+
+function Step({ n, title, item, last, children }: { n: number; title: string; item: Case; last?: boolean; children?: ReactNode }) {
+  const ended = item.status === "REJECTED" || item.status === "CANCELLED";
+  const current = ended ? (item.endedStep ?? 1) : CURRENT[item.status as keyof typeof CURRENT];
+  const done = n < current;
+  const active = n === current;
+  const waitingBoss = active && (item.status === "FIX" || item.status === "REPLY");
+
+  const [dot, mark, word] = done
+    ? ["bg-main text-white", "✓", "เสร็จแล้ว"]
+    : active && item.status === "REJECTED"
+      ? ["bg-bad text-white", "✕", "ปฏิเสธ"]
+      : active && item.status === "CANCELLED"
+        ? ["bg-off text-white", "–", "ยกเลิก"]
+        : waitingBoss
+          ? ["bg-gold text-deep", "!", "รอคุณดำเนินการ"]
+          : active
+            ? ["border-2 border-main bg-white text-main", n, "HR กำลังดำเนินการ"]
+            : [ended ? "bg-[#ECEEED] text-off" : "bg-soft text-main", n, "ยังไม่ถึงขั้นนี้"];
+  const date = item.stepDates[n];
+
+  return (
+    <li className="relative pb-7 pl-14" aria-current={active ? "step" : undefined}>
+      {!last && <span className={`absolute top-10 bottom-0 left-[19px] w-0.5 ${done ? "bg-main" : "bg-line"}`} aria-hidden />}
+      <span className={`absolute top-0 left-0 grid size-10 place-items-center rounded-full font-semibold ${dot}`} aria-hidden>
+        {mark}
+      </span>
+      <h2 className="pt-1.5 font-semibold text-main">{title}</h2>
+      <p className="text-sm text-muted">
+        {word}
+        {done && date && ` · ${formatDate(date)}`}
+      </p>
+      {active && item.notice && (
+        <div className={`mt-2 rounded-2xl border px-4 py-3 text-sm ${item.status === "REJECTED" ? "border-bad bg-[#FBE9E7]" : item.status === "CANCELLED" ? "border-off bg-[#F3F4F4]" : "border-gold bg-[#FFF8E3]"}`}>
+          <p className="font-medium">
+            {item.notice.kind} · {formatDate(item.notice.at)}
+          </p>
+          <p className="break-words whitespace-pre-wrap">{item.notice.reason}</p>
+        </div>
+      )}
+      {children}
+    </li>
+  );
+}
+
+function ReplyUpload({ item, onUpdate }: { item: Case; onUpdate: (c: Case) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const requestId = useRef("");
+
+  async function send() {
+    if (!file) return setError((old) => old || "กรุณาเลือกไฟล์ PDF");
+    setBusy(true);
+    setError("");
+    requestId.current ||= makeId();
+    try {
+      onUpdate(await (await request({ action: "reply", code: item.code, requestId: requestId.current }, file)).json());
+    } catch (e) {
+      setError(messageOf(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 space-y-3">
+      <div>
+        <label htmlFor="reply-file" className="mb-1 block text-sm font-medium">
+          ใบสอบสวนที่กรอกแล้ว (PDF)
+        </label>
+        <FilePicker
+          id="reply-file"
+          file={file}
+          error={error}
+          onPick={(picked, problem) => {
+            setFile(picked);
+            setError(problem);
+          }}
+        />
+        {error && (
+          <p id="reply-file-error" role="alert" className="mt-1 text-sm text-bad">
+            {error}
+          </p>
+        )}
+        <p className="mt-1 text-sm text-muted">สแกนเป็น PDF ได้ด้วยแอป Google Drive หรือแอปโน้ตบน iPhone</p>
+      </div>
+      <button type="button" className={btnMain} onClick={send} disabled={busy}>
+        {busy ? "กำลังส่ง กรุณารอสักครู่…" : "อัปโหลดใบสอบสวน"}
+      </button>
+    </div>
+  );
+}
+
+function Track({ item, onUpdate }: { item: Case; onUpdate: (c: Case) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function refresh() {
+    setBusy(true);
+    setError("");
+    try {
+      onUpdate(await (await request({ action: "track", code: item.code })).json());
+    } catch (e) {
+      setError(messageOf(e));
+    }
+    setBusy(false);
+  }
+
+  const category = item.categories.map((c) => (c === "อื่นๆ" ? `อื่นๆ: ${item.categoryOther}` : c));
+  return (
+    <Screen title="ติดตามสถานะ" heading={item.code} sub={`รหัสเคส ${item.id} · ${SUMMARY[item.status]}`}>
+      {error && <Alert>{error}</Alert>}
+      <ol>
+        <Step n={1} title="ยื่นคำร้อง" item={item}>
+          <ul className="mt-2 space-y-1">
+            {category.map((c) => (
+              <li key={c} className="flex items-start gap-2.5">
+                <span className="mt-1.5 size-3.5 shrink-0 rounded-full border-[3px] border-main" aria-hidden />
+                <span className="min-w-0 break-words">{c}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-sm break-words text-muted">
+            พนักงาน: {item.employee} · แผนก: {item.dept}
+          </p>
+          <p className="mt-1 text-sm break-words whitespace-pre-wrap">{item.detail}</p>
+          {item.complaintFile && <FileButton code={item.code} kind="complaint" name={item.complaintFile.name} version={item.complaintFile.at} />}
+          {item.status === "FIX" && (
+            <button type="button" className={`${btnMain} mt-3`} onClick={() => go("fix")}>
+              แก้ไขข้อมูล
+            </button>
+          )}
+        </Step>
+        <Step n={2} title="HR ตรวจสอบ" item={item} />
+        <Step n={3} title="HR อนุมัติออกใบสอบสวน" item={item}>
+          {item.stepDates[3] && (
+            <FileButton code={item.code} kind="form" name="ใบสอบสวน.pdf" label="ดาวน์โหลดแบบฟอร์มใบสอบสวน" version={item.stepDates[3]} download />
+          )}
+        </Step>
+        <Step n={4} title="รับทราบและตอบกลับ" item={item}>
+          {item.status === "REPLY" && (
+            <>
+              <p className="mt-1 text-sm">ปริ้นแบบฟอร์มจากขั้นที่ 3 กรอกให้ครบ แล้วอัปโหลดกลับ</p>
+              <ReplyUpload item={item} onUpdate={onUpdate} />
+            </>
+          )}
+          {item.replyFile && item.status !== "REPLY" && (
+            <FileButton code={item.code} kind="reply" name={item.replyFile.name} version={item.replyFile.at} />
+          )}
+        </Step>
+        <Step n={5} title="เสร็จสิ้น" item={item} last />
+      </ol>
+      <button type="button" className={btnLine} onClick={refresh} disabled={busy}>
+        {busy ? "กำลังโหลด…" : "โหลดสถานะล่าสุด"}
+      </button>
+    </Screen>
+  );
+}
+
+/* ---------- หน้าแรก ---------- */
+
+function Home({ onFound }: { onFound: (c: Case) => void }) {
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function search(e: { preventDefault(): void }) {
+    e.preventDefault();
+    if (busy) return;
+    if (!code.trim()) return setError("กรุณากรอกเลขเคส");
+    setBusy(true);
+    setError("");
+    try {
+      onFound(await (await request({ action: "track", code })).json());
+      setCode("");
+      go("track");
+    } catch (err) {
+      setError(messageOf(err));
+    }
+    setBusy(false);
+  }
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-main">
+      <header className="flex flex-1 flex-col items-center px-6 pt-10 pb-6 text-center text-white">
+        <h1 className="text-3xl">
+          <Brand />
+        </h1>
+        <p>ระบบใบร้องเรียนและสอบสวน</p>
+        <svg viewBox="0 0 230 230" className="my-auto w-48 pt-4" aria-hidden>
+          <circle cx="115" cy="115" r="112" fill="#fff" opacity=".07" />
+          <circle cx="115" cy="115" r="88" fill="#fff" opacity=".1" />
+          <rect x="72" y="52" width="86" height="118" rx="12" fill="#fff" />
+          <rect x="86" y="72" width="40" height="8" rx="4" className="fill-main" />
+          <g fill="#CFE6D9">
+            <rect x="86" y="92" width="58" height="6" rx="3" />
+            <rect x="86" y="106" width="58" height="6" rx="3" />
+            <rect x="86" y="120" width="36" height="6" rx="3" />
+          </g>
+          <circle cx="154" cy="158" r="25" className="fill-mint" />
+          <path d="M143 158l8 8 15-16" fill="none" className="stroke-deep" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </header>
+      <main className="rounded-t-[28px] bg-white px-6 pt-7 pb-8">
+        <div className="mx-auto max-w-md">
+          <a href={FORM_URL} download className={btnLine}>
+            1. ดาวน์โหลดแบบฟอร์ม (PDF)
+          </a>
+          <p className="mt-1.5 mb-4 text-center text-sm text-muted">ปริ้นไปเขียนให้เรียบร้อย แล้วสแกนเป็น PDF</p>
+          <button type="button" className={btnMain} onClick={() => go("form")}>
+            2. ขอออกใบร้องเรียน
+          </button>
+          <form onSubmit={search} className="mt-6" noValidate>
+            <Field id="track-code" label="ติดตามสถานะด้วยเลขเคส" error={error}>
+              <div className="flex gap-2">
+                <CodeInput
+                  id="track-code"
+                  value={code}
+                  error={error}
+                  onChange={(v) => {
+                    setCode(v);
+                    setError("");
+                  }}
+                />
+                <button className={`${btnMain} w-auto! shrink-0`} disabled={busy}>
+                  {busy ? "กำลังค้นหา" : "ค้นหา"}
+                </button>
+              </div>
+            </Field>
+          </form>
+          <p className="text-center text-sm text-muted">ลืมเลขเคส? ติดต่อ HR</p>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function Done({ result, onTrack }: { result: { id: string; code: string }; onTrack: () => Promise<void> }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const codeEl = useRef<HTMLParagraphElement>(null);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(result.code);
+      setNote("คัดลอกแล้ว");
+    } catch {
+      // เบราว์เซอร์ไม่ให้คัดลอกเอง ให้เลือกข้อความไว้แทน
+      const range = document.createRange();
+      range.selectNodeContents(codeEl.current!);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      setNote("เลือกเลขเคสให้แล้ว กดค้างเพื่อคัดลอก");
+    }
+  }
+
+  return (
+    <Screen title="ขอออกใบร้องเรียน" heading="ส่งคำร้องเรียบร้อยแล้ว" sub={`รหัสเคส ${result.id}`}>
+      <div className="rounded-3xl bg-soft px-5 py-7 text-center">
+        <p className="text-sm">เลขเคสของคุณ</p>
+        <p ref={codeEl} className="text-3xl font-semibold tracking-wide text-main">
+          {result.code}
+        </p>
+      </div>
+      <p className="my-5 text-center text-sm text-muted">
+        เก็บเลขนี้ไว้ติดตามสถานะ ใครมีเลขนี้จะเปิดดูเคสได้ จึงไม่ควรส่งต่อให้ผู้อื่น
+        <br />
+        ระบบส่งเลขเคสไปที่อีเมลของคุณด้วย
+      </p>
+      <div className="space-y-3">
+        <button type="button" className={btnLine} onClick={copy}>
+          คัดลอกเลขเคส
+        </button>
+        <p role="status" className="text-center text-sm text-main empty:hidden">
+          {note}
+        </p>
+        <button
+          type="button"
+          className={btnMain}
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await onTrack();
+            } catch (e) {
+              setNote(messageOf(e));
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? "กำลังโหลด…" : "ติดตามสถานะ"}
+        </button>
+      </div>
+    </Screen>
+  );
+}
+
+/* ---------- หน้าเว็บ ---------- */
+
+export default function Page() {
+  const view = useHash();
+  const [categories, setCategories] = useState<string[]>([]);
+  const [loadError, setLoadError] = useState("");
+  const [item, setItem] = useState<Case | null>(null);
+  const [result, setResult] = useState<{ id: string; code: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api")
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        if (alive) {
+          setCategories(data.categories);
+          setLoadError("");
+        }
+      })
+      .catch(() => alive && setLoadError("โหลดรายการประเภทความผิดไม่ได้"));
+    return () => {
+      alive = false;
+    };
+  }, [attempt]);
+
+  // ฟอร์มยังอยู่ในหน้าเสมอ (แค่ซ่อน) ข้อมูลที่กรอกจึงไม่หายเมื่อกดย้อนกลับ
+  const showForm = view === "form";
+  const showDone = view === "done" && result;
+  const showTrack = view === "track" && item;
+  const showFix = view === "fix" && item?.status === "FIX";
+
+  return (
+    <>
+      <div hidden={!showForm}>
+        <Screen title="ขอออกใบร้องเรียน" heading="รายละเอียดคำร้อง" sub="กรุณากรอกข้อมูลให้ครบถ้วน">
+          {loadError && (
+            <Alert>
+              {loadError}{" "}
+              <button type="button" className="min-h-12 font-medium underline" onClick={() => setAttempt((n) => n + 1)}>
+                ลองใหม่
+              </button>
+            </Alert>
+          )}
+          <ComplaintForm
+            categories={categories}
+            onDone={async (res) => {
+              setResult(await res.json());
+              go("done");
+            }}
+          />
+        </Screen>
+      </div>
+      {showDone && (
+        <Done
+          result={result}
+          onTrack={async () => {
+            setItem(await (await request({ action: "track", code: result.code })).json());
+            go("track");
+          }}
+        />
+      )}
+      {showTrack && <Track key={item.id + item.status} item={item} onUpdate={setItem} />}
+      {showFix && (
+        <Screen title="แก้ไขข้อมูล" heading={`แก้ไขเคส ${item.id}`} sub="แก้แล้วส่งใหม่ด้วยเลขเคสเดิม">
+          {item.notice && (
+            <div className="mb-5 rounded-2xl border border-gold bg-[#FFF8E3] px-4 py-3 text-sm">
+              <p className="font-medium">{item.notice.kind}</p>
+              <p className="break-words whitespace-pre-wrap">{item.notice.reason}</p>
+            </div>
+          )}
+          <ComplaintForm
+            categories={categories}
+            editing={item}
+            onDone={async (res) => {
+              setItem(await res.json());
+              go("track");
+            }}
+          />
+        </Screen>
+      )}
+      {!showForm && !showDone && !showTrack && !showFix && <Home onFound={setItem} />}
+    </>
   );
 }
