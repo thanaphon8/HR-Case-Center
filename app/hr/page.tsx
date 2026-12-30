@@ -1,7 +1,7 @@
 "use client";
 
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { type ReactNode, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 /* ---------- ข้อมูลและการเรียกหลังบ้าน ---------- */
 
@@ -131,6 +131,14 @@ const STYLE = {
   bad: `${btn} border-[1.5px] border-bad bg-white text-bad hover:bg-[#FBE9E7]`,
 };
 const input = "block min-h-12 w-full rounded-2xl border border-edge bg-white px-4 py-2.5 text-base text-ink placeholder:text-muted";
+
+// วงหมุนพร้อมข้อความ ใช้ในปุ่มระหว่างรอ
+const Wait = ({ text }: { text: string }) => (
+  <span className="inline-flex items-center justify-center gap-2">
+    <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden />
+    {text}
+  </span>
+);
 
 const Tag = ({ status }: { status: Status }) => (
   <span className={`shrink-0 rounded-full px-3 py-0.5 text-sm ${STATUS[status].tag}`}>{STATUS[status].label}</span>
@@ -351,7 +359,7 @@ function PdfViewer({ name, load, onClose }: { name: string; load: () => Promise<
             Array.from({ length: doc.numPages }, (_, i) => <PdfPage key={i} doc={doc} n={i + 1} width={width * ZOOMS[zoom]} />)
           ) : (
             <p role="status" className="py-16 text-center text-muted">
-              กำลังโหลดไฟล์…
+              <Wait text="กำลังโหลดไฟล์…" />
             </p>
           )}
         </div>
@@ -471,7 +479,7 @@ function ActionDialog({ action, item, rejectReasons, onClose, onDone, onExpired 
         )}
         <div className="flex flex-wrap gap-3">
           <button className={`${action.style === "bad" ? `${btn} bg-bad text-white hover:opacity-90` : STYLE.main} flex-1`} disabled={busy}>
-            {busy ? "กำลังบันทึก…" : action.confirm}
+            {busy ? <Wait text="กำลังบันทึก…" /> : action.confirm}
           </button>
           <button type="button" className={`${STYLE.line} flex-1`} disabled={busy} onClick={() => ref.current?.close()}>
             กลับ
@@ -573,7 +581,7 @@ function Detail({ item, onAction, onBack }: { item: Case; onAction: (a: Action) 
     ["รายละเอียด", item.detail],
   ];
   return (
-    <article className="rounded-3xl border border-line p-5">
+    <article className="appear rounded-3xl border border-line p-5">
       <button type="button" onClick={onBack} className="mb-2 min-h-12 text-main underline lg:hidden">
         ‹ กลับไปรายการเคส
       </button>
@@ -658,7 +666,7 @@ function Forms({ state, onDone, onExpired }: { state: State; onDone: (s: State, 
   }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-4">
+    <div className="appear mx-auto max-w-2xl space-y-4">
       <p className="text-sm text-muted">เคสที่อนุมัติไปแล้วยังใช้ใบสอบสวนเวอร์ชันเดิมตอนที่อนุมัติ</p>
       {error && (
         <p role="alert" className="rounded-2xl border border-bad bg-[#FBE9E7] px-4 py-3 text-sm text-bad">
@@ -672,7 +680,7 @@ function Forms({ state, onDone, onExpired }: { state: State; onDone: (s: State, 
           {f.sample && <p className="rounded-2xl border border-gold bg-[#FFF8E3] px-4 py-2 text-sm">ตอนนี้เป็นไฟล์ตัวอย่าง กรุณาอัปโหลดแบบฟอร์มจริง</p>}
           <FileRow data={{ kind: `${f.kind}Form` }} name={`${f.name}.pdf`} note={`ใช้ตั้งแต่ ${formatDate(f.at)}`} />
           <label className={`${STYLE.line} w-full cursor-pointer focus-within:outline-3 focus-within:outline-offset-2 focus-within:outline-gold`}>
-            {busy === f.kind ? "กำลังอัปโหลด…" : "เปลี่ยนไฟล์ PDF"}
+            {busy === f.kind ? <Wait text="กำลังอัปโหลด…" /> : "เปลี่ยนไฟล์ PDF"}
             <input
               type="file"
               accept="application/pdf,.pdf"
@@ -693,7 +701,7 @@ function Forms({ state, onDone, onExpired }: { state: State; onDone: (s: State, 
 
 function Outbox({ state }: { state: State }) {
   return (
-    <div className="mx-auto max-w-2xl space-y-3">
+    <div className="appear mx-auto max-w-2xl space-y-3">
       <p className="rounded-2xl border border-gold bg-[#FFF8E3] px-4 py-3 text-sm">
         เวอร์ชันทดลองไม่ส่งเมลจริง หน้านี้แสดงเมลที่ระบบจะส่ง และจะเอาออกเมื่อเชื่อม Gmail
       </p>
@@ -742,7 +750,7 @@ function Login({ note, onLogin }: { note: string; onLogin: (s: State) => void })
 
   return (
     <div className="grid min-h-dvh place-items-center bg-main px-5 py-10">
-      <main className="w-full max-w-md rounded-3xl bg-white p-7 text-center">
+      <main className="appear w-full max-w-md rounded-3xl bg-white p-7 text-center">
         <h1 className="text-2xl font-semibold text-main">HR Case Center</h1>
         <p className="mb-5 text-muted">เข้าสู่ระบบสำหรับ HR</p>
         {(error || note) && (
@@ -765,7 +773,7 @@ function Login({ note, onLogin }: { note: string; onLogin: (s: State) => void })
               <input type="password" className={input} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
             </Label>
             <button type="submit" className={`${STYLE.main} w-full`} disabled={busy}>
-              {busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}
+              {busy ? <Wait text="กำลังเข้าสู่ระบบ…" /> : "เข้าสู่ระบบ"}
             </button>
           </form>
         )}
@@ -894,6 +902,20 @@ function usePullCard(enabled: boolean, max = 64) {
   return { page, card };
 }
 
+// เลื่อนกรอบขาวทั้งแผ่น: up = ขึ้นมาจากขอบล่าง, down = ลงไปจนพ้นจอ
+// ใช้ translate ไม่ใช่ transform เพราะ usePullCard ใช้ transform อยู่
+const FALL = 280;
+function slideCard(box: HTMLElement | null | undefined, way: "up" | "down") {
+  if (!box || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return null;
+  // ถ้ากดระหว่างที่ยังเลื่อนไม่สุด ให้ไปต่อจากตำแหน่งปัจจุบัน
+  const now = parseFloat(getComputedStyle(box).translate.split(" ")[1]) || 0;
+  const off = `0 ${Math.max(0, now + window.innerHeight - box.getBoundingClientRect().top)}px`;
+  box.getAnimations().forEach((a) => a.cancel());
+  return way === "up"
+    ? box.animate({ translate: [off, "0 0"] }, { duration: 520, easing: "cubic-bezier(0.22, 1, 0.36, 1)" })
+    : box.animate({ translate: [`0 ${now}px`, off] }, { duration: FALL, easing: "cubic-bezier(0.4, 0, 0.9, 0.6)", fill: "forwards" });
+}
+
 export default function HrPage() {
   const [state, setState] = useState<State | null>(null);
   const [ready, setReady] = useState(false);
@@ -904,7 +926,13 @@ export default function HrPage() {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
   const [action, setAction] = useState<Action | null>(null);
-  const { page, card } = usePullCard(ready && state !== null);
+  const inside = ready && state !== null;
+  const { page, card } = usePullCard(inside);
+
+  // เข้าหน้า HR แล้วกรอบขาวเลื่อนขึ้นมา
+  useLayoutEffect(() => {
+    if (inside) slideCard(card.current, "up");
+  }, [inside, card]);
 
   const expired = useCallback(() => {
     setState(null);
@@ -942,7 +970,7 @@ export default function HrPage() {
     setMessage({ text });
   };
 
-  if (!ready) return <p className="grid min-h-dvh place-items-center text-muted">กำลังโหลด…</p>;
+  if (!ready) return <p className="grid min-h-dvh place-items-center text-muted"><Wait text="กำลังโหลด…" /></p>;
   if (!state) {
     return (
       <Login
@@ -991,6 +1019,7 @@ export default function HrPage() {
           onClick={async () => {
             try {
               await request({ action: "hrLogout" });
+              if (slideCard(card.current, "down")) await new Promise((r) => setTimeout(r, FALL));
               setState(null);
               setSelected("");
             } catch (e) {
@@ -1005,7 +1034,7 @@ export default function HrPage() {
         <div className="mx-auto max-w-7xl">
           <div role="status">
             {message && (
-              <p className={`mb-4 flex items-center justify-between gap-3 rounded-2xl px-4 py-1 text-sm ${message.bad ? "bg-[#FBE9E7] text-bad" : "bg-soft text-deep"}`}>
+              <p key={message.text} className={`appear mb-4 flex items-center justify-between gap-3 rounded-2xl px-4 py-1 text-sm ${message.bad ? "bg-[#FBE9E7] text-bad" : "bg-soft text-deep"}`}>
                 {message.text}
                 <button type="button" className="min-h-12 shrink-0 px-2 underline" onClick={() => setMessage(null)}>
                   ปิด
@@ -1034,7 +1063,7 @@ export default function HrPage() {
                   ))}
                 </div>
                 {list.length === 0 && <p className="py-10 text-center text-muted">{!state.cases.length ? "ยังไม่มีเคส" : q ? "ไม่พบเคสที่ตรงกับการค้นหา ลองเลือก \"ทั้งหมด\"" : "ไม่มีเคสในกลุ่มนี้"}</p>}
-                <ul className="space-y-2.5">
+                <ul key={filter} className="appear space-y-2.5">
                   {list.map((c) => (
                     <li key={c.id}>
                       <button

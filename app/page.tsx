@@ -1,7 +1,7 @@
 "use client";
 
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { type ReactNode, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 /* ---------- ข้อมูลและการเรียกหลังบ้าน ---------- */
 
@@ -81,14 +81,56 @@ async function checkPdf(file: File): Promise<string> {
 
 /* ---------- สลับหน้าด้วย # เพื่อให้ปุ่มย้อนกลับของมือถือใช้ได้ ---------- */
 
-function subscribeHash(cb: () => void) {
-  window.addEventListener("hashchange", cb);
-  return () => window.removeEventListener("hashchange", cb);
+// เลื่อนกรอบขาวทั้งแผ่น: up = ขึ้นมาจากขอบล่าง, down = ลงไปจนพ้นจอ
+// ใช้ translate ไม่ใช่ transform เพราะ usePullCard ใช้ transform อยู่
+const FALL = 280;
+function slideCard(box: HTMLElement | null | undefined, way: "up" | "down") {
+  if (!box || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return null;
+  // ถ้ากดระหว่างที่ยังเลื่อนไม่สุด ให้ไปต่อจากตำแหน่งปัจจุบัน
+  const now = parseFloat(getComputedStyle(box).translate.split(" ")[1]) || 0;
+  const off = `0 ${Math.max(0, now + window.innerHeight - box.getBoundingClientRect().top)}px`;
+  box.getAnimations().forEach((a) => a.cancel());
+  return way === "up"
+    ? box.animate({ translate: [off, "0 0"] }, { duration: 520, easing: "cubic-bezier(0.22, 1, 0.36, 1)" })
+    : box.animate({ translate: [`0 ${now}px`, off] }, { duration: FALL, easing: "cubic-bezier(0.4, 0, 0.9, 0.6)", fill: "forwards" });
 }
-const useHash = () => useSyncExternalStore(subscribeHash, () => window.location.hash.slice(1), () => "");
+
+const visibleCard = (selector: string) =>
+  [...document.querySelectorAll<HTMLElement>(selector)].find((el) => el.getClientRects().length > 0);
+
+// หน้าที่แสดงอยู่ ตามหลัง # เล็กน้อยตอนกลับหน้าแรก เพราะรอให้กรอบขาวเลื่อนลงก่อน
+let shown: string | null = null;
+const readHash = () => window.location.hash.slice(1);
+
+function subscribeHash(cb: () => void) {
+  let timer = 0;
+  let fall: Animation | null = null;
+  const swap = () => {
+    shown = readHash();
+    cb();
+    fall?.cancel(); // ฟอร์มยังอยู่ในหน้า (แค่ซ่อน) ต้องคืนตำแหน่งให้
+    fall = null;
+  };
+  const change = () => {
+    window.clearTimeout(timer);
+    fall?.cancel();
+    fall = readHash() === "" && shown !== "" ? slideCard(visibleCard("main[data-sheet]"), "down") : null;
+    if (fall) timer = window.setTimeout(swap, FALL);
+    else swap();
+  };
+  shown = readHash();
+  window.history.scrollRestoration = "manual"; // ไม่ให้หน้ากระโดดก่อนกรอบขาวเลื่อนลง
+  window.addEventListener("hashchange", change);
+  return () => {
+    window.clearTimeout(timer);
+    fall?.cancel();
+    shown = null;
+    window.removeEventListener("hashchange", change);
+  };
+}
+const useHash = () => useSyncExternalStore(subscribeHash, () => shown ?? readHash(), () => "");
 const go = (view: string) => {
   window.location.hash = view;
-  window.scrollTo(0, 0);
 };
 
 /* ---------- ชิ้นส่วนหน้าจอ ---------- */
@@ -100,6 +142,14 @@ const btnLine = `${btn} border-[1.5px] border-main bg-white text-main hover:bg-s
 const input =
   "block min-h-12 w-full rounded-2xl border bg-white px-4 py-2.5 text-base text-ink placeholder:text-muted";
 const borderOf = (error?: string) => (error ? "border-bad" : "border-edge");
+
+// วงหมุนพร้อมข้อความ ใช้ในปุ่มระหว่างรอ
+const Wait = ({ text }: { text: string }) => (
+  <span className="inline-flex items-center justify-center gap-2">
+    <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden />
+    {text}
+  </span>
+);
 
 function Brand({ className = "" }: { className?: string }) {
   return (
@@ -206,7 +256,7 @@ function usePullCard(enabled: boolean, max = 64) {
 function Screen({ title, heading, sub, cover = false, children }: { title: string; heading: string; sub?: string; cover?: boolean; children: ReactNode }) {
   const { page, card } = usePullCard(cover);
   return (
-    <div ref={page} className={`flex min-h-dvh flex-col bg-main ${cover ? "overflow-clip" : ""}`}>
+    <div ref={page} className="flex min-h-dvh flex-col overflow-clip bg-main">
       <header className={`mx-auto flex w-full max-w-xl items-center gap-3 px-5 py-4 text-white ${cover ? "sticky top-0" : ""}`}>
         <button
           type="button"
@@ -221,7 +271,7 @@ function Screen({ title, heading, sub, cover = false, children }: { title: strin
         <span className="font-medium">{title}</span>
         <Brand className="ml-auto text-sm" />
       </header>
-      <main ref={card} className={`flex-1 rounded-t-[28px] bg-white px-5 pt-7 ${cover ? "relative z-10 -mb-20 pb-60 shadow-[0_-4px_16px_rgb(0_0_0/0.2)]" : "pb-40"}`}>
+      <main ref={card} data-sheet className={`flex-1 rounded-t-[28px] bg-white px-5 pt-7 ${cover ? "relative z-10 -mb-20 pb-60 shadow-[0_-4px_16px_rgb(0_0_0/0.2)]" : "pb-40"}`}>
         <div className="mx-auto max-w-xl">
           <div className="mb-6 text-center">
             <h1 className="text-xl font-semibold break-words text-main">{heading}</h1>
@@ -277,7 +327,7 @@ function FilePicker({
   emptyText?: string;
 }) {
   return (
-    <div className={`relative flex min-h-16 items-center gap-3 rounded-2xl border p-3 focus-within:outline-3 focus-within:outline-offset-2 focus-within:outline-gold ${borderOf(error)}`}>
+    <div className={`press relative flex min-h-16 items-center gap-3 rounded-2xl border p-3 focus-within:outline-3 focus-within:outline-offset-2 focus-within:outline-gold ${borderOf(error)}`}>
       <PdfIcon />
       <span className="min-w-0">
         <span className="block font-medium break-words text-main">{file ? file.name : emptyText}</span>
@@ -519,7 +569,7 @@ function ComplaintForm({ categories, editing, onDone }: { categories: string[]; 
       )}
       {failure && <Alert>{failure}</Alert>}
       <button className={btnMain} disabled={busy}>
-        {busy ? "กำลังส่ง กรุณารอสักครู่…" : editing ? "ส่งข้อมูลที่แก้ไขแล้ว" : "ส่งคำร้อง"}
+        {busy ? <Wait text="กำลังส่ง กรุณารอสักครู่…" /> : editing ? "ส่งข้อมูลที่แก้ไขแล้ว" : "ส่งคำร้อง"}
       </button>
     </form>
   );
@@ -731,7 +781,7 @@ function PdfViewer({ name, load, onClose }: { name: string; load: () => Promise<
             Array.from({ length: doc.numPages }, (_, i) => <PdfPage key={i} doc={doc} n={i + 1} width={width * ZOOMS[zoom]} />)
           ) : (
             <p role="status" className="py-16 text-center text-muted">
-              กำลังโหลดไฟล์…
+              <Wait text="กำลังโหลดไฟล์…" />
             </p>
           )}
         </div>
@@ -776,7 +826,7 @@ function FileButton({ code, kind, name, label, version, download }: { code: stri
     }
   }
 
-  const status = state === "busy" ? "กำลังโหลด…" : state === "error" ? "ลองใหม่" : "";
+  const status = state === "busy" ? <Wait text="กำลังโหลด…" /> : state === "error" ? "ลองใหม่" : "";
   return (
     <div className="mt-2">
       {label ? (
@@ -905,7 +955,7 @@ function ReplyUpload({ item, onUpdate }: { item: Case; onUpdate: (c: Case) => vo
         <p className="mt-1 text-sm text-muted">สแกนเป็น PDF ได้ด้วยแอป Google Drive หรือแอปโน้ตบน iPhone</p>
       </div>
       <button type="button" className={btnMain} onClick={send} disabled={busy}>
-        {busy ? "กำลังส่ง กรุณารอสักครู่…" : "อัปโหลดใบสอบสวน"}
+        {busy ? <Wait text="กำลังส่ง กรุณารอสักครู่…" /> : "อัปโหลดใบสอบสวน"}
       </button>
     </div>
   );
@@ -971,7 +1021,7 @@ function Track({ item, onUpdate }: { item: Case; onUpdate: (c: Case) => void }) 
         <Step n={5} title="เสร็จสิ้น" item={item} last />
       </ol>
       <button type="button" className={btnLine} onClick={refresh} disabled={busy}>
-        {busy ? "กำลังโหลด…" : "โหลดสถานะล่าสุด"}
+        {busy ? <Wait text="กำลังโหลด…" /> : "โหลดสถานะล่าสุด"}
       </button>
     </Screen>
   );
@@ -1045,7 +1095,7 @@ function Home({ onFound }: { onFound: (c: Case) => void }) {
                   }}
                 />
                 <button className={`${btnMain} w-auto! shrink-0`} disabled={busy}>
-                  {busy ? "กำลังค้นหา" : "ค้นหา"}
+                  {busy ? <Wait text="รอสักครู่" /> : "ค้นหา"}
                 </button>
               </div>
             </Field>
@@ -1110,7 +1160,7 @@ function Done({ result, onTrack }: { result: { id: string; code: string }; onTra
             }
           }}
         >
-          {busy ? "กำลังโหลด…" : "ติดตามสถานะ"}
+          {busy ? <Wait text="กำลังโหลด…" /> : "ติดตามสถานะ"}
         </button>
       </div>
     </Screen>
@@ -1149,6 +1199,16 @@ export default function Page() {
   const showDone = view === "done" && result;
   const showTrack = view === "track" && item;
   const showFix = view === "fix" && item?.status === "FIX";
+
+  // เปลี่ยนหน้าแล้วกรอบขาวเลื่อนขึ้นมา ยกเว้นตอนเปิดเว็บครั้งแรก
+  const screen = showForm ? "form" : showDone ? "done" : showTrack ? "track" : showFix ? "fix" : "home";
+  const lastScreen = useRef(screen);
+  useLayoutEffect(() => {
+    if (lastScreen.current === screen) return;
+    lastScreen.current = screen;
+    window.scrollTo(0, 0);
+    slideCard(visibleCard("main"), "up");
+  }, [screen]);
 
   return (
     <>

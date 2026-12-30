@@ -35,3 +35,73 @@ summary {
   outline: 3px solid var(--color-gold);
   outline-offset: 2px;
 }
+
+/* ---------- เอฟเฟกต์ตอนกด: ยุบเร็ว แล้วเด้งกลับนุ่มๆ ---------- */
+
+button,
+summary,
+a[href],
+label:has(input[type="file"]),
+.press {
+  --press: 0.96;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition:
+    scale 400ms cubic-bezier(0.34, 1.45, 0.64, 1),
+    background-color 200ms ease,
+    border-color 200ms ease,
+    color 200ms ease,
+    opacity 200ms ease;
+}
+
+/* แถวกว้างยุบน้อยกว่า ปุ่มวงกลมยุบมากกว่า ให้ขยับพอๆ กันเมื่อมองด้วยตา */
+button.text-left,
+summary,
+.press {
+  --press: 0.985;
+}
+button.size-12 {
+  --press: 0.88;
+}
+
+:is(button:not(:disabled), summary, a[href], label:has(input[type="file"]:not(:disabled)), .press):active {
+  scale: var(--press);
+  transition-duration: 90ms, 90ms, 90ms, 90ms, 90ms;
+}
+
+/* ---------- หน้าและหน้าต่างค่อยๆ ปรากฏ ---------- */
+
+/* ใช้ translate ไม่ใช่ transform เพราะ usePullCard ใช้ transform อยู่ */
+@keyframes appear {
+  from {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.appear,
+dialog[open],
+details[open] > :not(summary) {
+  animation: appear 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+dialog[open]::backdrop {
+  animation: fade 250ms ease-out;
+}
+
+/* ผู้ที่ตั้งเครื่องให้ลดการเคลื่อนไหว เหลือแค่การเปลี่ยนสีและวงหมุน */
+@media (prefers-reduced-motion: reduce) {
+  :is(button, summary, a[href], label, .press):active {
+    scale: none;
+  }
+  .appear,
+  dialog[open],
+  dialog[open]::backdrop,
+  details[open] > :not(summary) {
+    animation: none;
+  }
+}
