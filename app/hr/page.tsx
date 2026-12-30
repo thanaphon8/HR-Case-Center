@@ -802,6 +802,98 @@ const TABS = [
   ["outbox", "เมลจำลอง"],
 ] as const;
 
+// ดึงหน้าจอด้วยนิ้ว ล้อเมาส์ หรือทัชแพด: กรอบขาวตามมาแบบหน่วง ไม่เกิน max px แล้วเด้งกลับ
+// ปกติดึงได้เฉพาะลงตอนอยู่บนสุด ถ้าหน้าพอดีจอจนเลื่อนไม่ได้ ดึงได้ทั้งขึ้นและลง
+function usePullCard(enabled: boolean, max = 64) {
+  const page = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const area = page.current;
+    const box = card.current;
+    if (!enabled || !area || !box) return;
+    const root = document.documentElement;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let from: number | null = null; // ตำแหน่งนิ้วตอนเริ่มดึง
+    let last = 0;
+    let wheel = 0; // แรงดึงสะสมจากล้อเมาส์
+    let timer = 0;
+    let bothWays = false;
+
+    const fits = () => root.scrollHeight <= window.innerHeight + 1;
+    const inDialog = (e: UIEvent) => Boolean((e.target as Element).closest("dialog"));
+    const draw = (distance: number, transition: string) => {
+      box.style.transition = transition;
+      box.style.transform = `translateY(${Math.sign(distance) * max * (1 - Math.exp(-Math.abs(distance) / 140))}px)`;
+    };
+    const release = () => {
+      if (from === null && wheel === 0) return;
+      from = null;
+      wheel = 0;
+      window.clearTimeout(timer);
+      box.style.transition = calm.matches ? "" : "transform 600ms cubic-bezier(0.22, 1, 0.36, 1)";
+      box.style.transform = "";
+    };
+
+    const start = (e: TouchEvent) => {
+      last = e.touches[0].clientY;
+    };
+    const move = (e: TouchEvent) => {
+      const y = e.touches[0].clientY;
+      const previous = last;
+      last = y;
+      // ไม่ยุ่งกับการซูมสองนิ้ว ตอนคีย์บอร์ดเปิด และหน้าต่างที่เปิดซ้อนอยู่
+      const view = window.visualViewport;
+      const skip = e.touches.length > 1 || (view && (view.scale > 1.01 || view.height < window.innerHeight - 100)) || inDialog(e);
+      if (skip || window.scrollY > 0) return release();
+      if (from === null) {
+        bothWays = fits();
+        if (y === previous || (y < previous && !bothWays)) return;
+        from = previous;
+      }
+      const distance = y - from;
+      if (distance <= 0 && !bothWays) return release();
+      if (e.cancelable) e.preventDefault();
+      draw(distance, "none");
+    };
+    const roll = (e: WheelEvent) => {
+      const step = -e.deltaY * (e.deltaMode === 1 ? 33 : 1); // บางเบราว์เซอร์นับเป็นบรรทัด
+      if (e.ctrlKey || calm.matches || from !== null || Math.abs(e.deltaX) >= Math.abs(step) || inDialog(e)) return;
+      if (window.scrollY > 0) return release();
+      if (wheel === 0) {
+        bothWays = fits();
+        if (step < 0 && !bothWays) return;
+      }
+      // แรงเก่าค่อยๆ หายไป ทัชแพดที่ยังไหลต่อเองจึงไม่ทำให้กรอบค้าง
+      const pull = wheel * 0.85 + step;
+      if (pull === 0 || (pull < 0 && !bothWays)) return release();
+      wheel = pull;
+      draw(wheel, "transform 120ms ease-out");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(release, 100);
+    };
+
+    // ปิดการดึงของเบราว์เซอร์เอง ไม่ให้ซ้อนกับของเรา
+    root.style.overscrollBehaviorY = "none";
+    area.addEventListener("touchstart", start, { passive: true });
+    area.addEventListener("touchmove", move, { passive: false });
+    area.addEventListener("touchend", release);
+    area.addEventListener("touchcancel", release);
+    area.addEventListener("wheel", roll, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      root.style.overscrollBehaviorY = "";
+      area.removeEventListener("touchstart", start);
+      area.removeEventListener("touchmove", move);
+      area.removeEventListener("touchend", release);
+      area.removeEventListener("touchcancel", release);
+      area.removeEventListener("wheel", roll);
+    };
+  }, [enabled, max]);
+
+  return { page, card };
+}
+
 export default function HrPage() {
   const [state, setState] = useState<State | null>(null);
   const [ready, setReady] = useState(false);
@@ -812,6 +904,7 @@ export default function HrPage() {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
   const [action, setAction] = useState<Action | null>(null);
+  const { page, card } = usePullCard(ready && state !== null);
 
   const expired = useCallback(() => {
     setState(null);
@@ -872,8 +965,10 @@ export default function HrPage() {
   const item = state.cases.find((c) => c.id === selected);
 
   return (
-    <div className="flex min-h-dvh flex-col bg-main">
-      <header className="mx-auto flex w-full max-w-7xl flex-wrap items-center gap-x-6 gap-y-1 px-5 py-3 text-white">
+    // -mb คือให้กรอบขาวยาวเลยขอบล่าง ดึงขึ้นแล้วจึงไม่เห็นพื้นเขียวข้างใต้
+    // แถบเขียวอยู่กับที่ กรอบขาวเลื่อนขึ้นไปทับ
+    <div ref={page} className="flex min-h-dvh flex-col overflow-clip bg-main">
+      <header className="sticky top-0 mx-auto flex w-full max-w-7xl flex-wrap items-center gap-x-6 gap-y-1 px-5 py-3 text-white">
         <h1 className="text-xl font-semibold">
           HR <span className="text-mint">Case Center</span>
         </h1>
@@ -906,7 +1001,7 @@ export default function HrPage() {
           ออกจากระบบ
         </button>
       </header>
-      <main className="flex-1 rounded-t-[28px] bg-white px-5 py-6">
+      <main ref={card} className="relative z-10 -mb-20 flex-1 rounded-t-[28px] bg-white px-5 pt-6 pb-26 shadow-[0_-4px_16px_rgb(0_0_0/0.2)]">
         <div className="mx-auto max-w-7xl">
           <div role="status">
             {message && (

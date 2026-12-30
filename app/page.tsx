@@ -109,10 +109,105 @@ function Brand({ className = "" }: { className?: string }) {
   );
 }
 
-function Screen({ title, heading, sub, children }: { title: string; heading: string; sub?: string; children: ReactNode }) {
+// ดึงหน้าจอด้วยนิ้ว ล้อเมาส์ หรือทัชแพด: กรอบขาวตามมาแบบหน่วง ไม่เกิน max px แล้วเด้งกลับ
+// ปกติดึงได้เฉพาะลงตอนอยู่บนสุด ถ้าหน้าพอดีจอจนเลื่อนไม่ได้ ดึงได้ทั้งขึ้นและลง
+function usePullCard(enabled: boolean, max = 64) {
+  const page = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const area = page.current;
+    const box = card.current;
+    if (!enabled || !area || !box) return;
+    const root = document.documentElement;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let from: number | null = null; // ตำแหน่งนิ้วตอนเริ่มดึง
+    let last = 0;
+    let wheel = 0; // แรงดึงสะสมจากล้อเมาส์
+    let timer = 0;
+    let bothWays = false;
+
+    const fits = () => root.scrollHeight <= window.innerHeight + 1;
+    const inDialog = (e: UIEvent) => Boolean((e.target as Element).closest("dialog"));
+    const draw = (distance: number, transition: string) => {
+      box.style.transition = transition;
+      box.style.transform = `translateY(${Math.sign(distance) * max * (1 - Math.exp(-Math.abs(distance) / 140))}px)`;
+    };
+    const release = () => {
+      if (from === null && wheel === 0) return;
+      from = null;
+      wheel = 0;
+      window.clearTimeout(timer);
+      box.style.transition = calm.matches ? "" : "transform 600ms cubic-bezier(0.22, 1, 0.36, 1)";
+      box.style.transform = "";
+    };
+
+    const start = (e: TouchEvent) => {
+      last = e.touches[0].clientY;
+    };
+    const move = (e: TouchEvent) => {
+      const y = e.touches[0].clientY;
+      const previous = last;
+      last = y;
+      // ไม่ยุ่งกับการซูมสองนิ้ว ตอนคีย์บอร์ดเปิด และหน้าต่างที่เปิดซ้อนอยู่
+      const view = window.visualViewport;
+      const skip = e.touches.length > 1 || (view && (view.scale > 1.01 || view.height < window.innerHeight - 100)) || inDialog(e);
+      if (skip || window.scrollY > 0) return release();
+      if (from === null) {
+        bothWays = fits();
+        if (y === previous || (y < previous && !bothWays)) return;
+        from = previous;
+      }
+      const distance = y - from;
+      if (distance <= 0 && !bothWays) return release();
+      if (e.cancelable) e.preventDefault();
+      draw(distance, "none");
+    };
+    const roll = (e: WheelEvent) => {
+      const step = -e.deltaY * (e.deltaMode === 1 ? 33 : 1); // บางเบราว์เซอร์นับเป็นบรรทัด
+      if (e.ctrlKey || calm.matches || from !== null || Math.abs(e.deltaX) >= Math.abs(step) || inDialog(e)) return;
+      if (window.scrollY > 0) return release();
+      if (wheel === 0) {
+        bothWays = fits();
+        if (step < 0 && !bothWays) return;
+      }
+      // แรงเก่าค่อยๆ หายไป ทัชแพดที่ยังไหลต่อเองจึงไม่ทำให้กรอบค้าง
+      const pull = wheel * 0.85 + step;
+      if (pull === 0 || (pull < 0 && !bothWays)) return release();
+      wheel = pull;
+      draw(wheel, "transform 120ms ease-out");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(release, 100);
+    };
+
+    // ปิดการดึงของเบราว์เซอร์เอง ไม่ให้ซ้อนกับของเรา
+    root.style.overscrollBehaviorY = "none";
+    area.addEventListener("touchstart", start, { passive: true });
+    area.addEventListener("touchmove", move, { passive: false });
+    area.addEventListener("touchend", release);
+    area.addEventListener("touchcancel", release);
+    area.addEventListener("wheel", roll, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      root.style.overscrollBehaviorY = "";
+      area.removeEventListener("touchstart", start);
+      area.removeEventListener("touchmove", move);
+      area.removeEventListener("touchend", release);
+      area.removeEventListener("touchcancel", release);
+      area.removeEventListener("wheel", roll);
+    };
+  }, [enabled, max]);
+
+  return { page, card };
+}
+
+// -mb คือให้กรอบขาวยาวเลยขอบล่าง ดึงขึ้นแล้วจึงไม่เห็นพื้นเขียวข้างใต้
+// cover = แถบเขียวและปุ่มย้อนกลับอยู่กับที่ กรอบขาวเลื่อนขึ้นไปทับ
+function Screen({ title, heading, sub, cover = false, children }: { title: string; heading: string; sub?: string; cover?: boolean; children: ReactNode }) {
+  const { page, card } = usePullCard(cover);
   return (
-    <div className="flex min-h-dvh flex-col bg-main">
-      <header className="mx-auto flex w-full max-w-xl items-center gap-3 px-5 py-4 text-white">
+    <div ref={page} className={`flex min-h-dvh flex-col bg-main ${cover ? "overflow-clip" : ""}`}>
+      <header className={`mx-auto flex w-full max-w-xl items-center gap-3 px-5 py-4 text-white ${cover ? "sticky top-0" : ""}`}>
         <button
           type="button"
           onClick={() => go("")}
@@ -126,7 +221,7 @@ function Screen({ title, heading, sub, children }: { title: string; heading: str
         <span className="font-medium">{title}</span>
         <Brand className="ml-auto text-sm" />
       </header>
-      <main className="flex-1 rounded-t-[28px] bg-white px-5 pt-7 pb-40">
+      <main ref={card} className={`flex-1 rounded-t-[28px] bg-white px-5 pt-7 ${cover ? "relative z-10 -mb-20 pb-60 shadow-[0_-4px_16px_rgb(0_0_0/0.2)]" : "pb-40"}`}>
         <div className="mx-auto max-w-xl">
           <div className="mb-6 text-center">
             <h1 className="text-xl font-semibold break-words text-main">{heading}</h1>
@@ -833,7 +928,7 @@ function Track({ item, onUpdate }: { item: Case; onUpdate: (c: Case) => void }) 
 
   const category = item.categories.map((c) => (c === "อื่นๆ" ? `อื่นๆ: ${item.categoryOther}` : c));
   return (
-    <Screen title="ติดตามสถานะ" heading={item.code} sub={`รหัสเคส ${item.id} · ${SUMMARY[item.status]}`}>
+    <Screen title="ติดตามสถานะ" heading={item.code} sub={`รหัสเคส ${item.id} · ${SUMMARY[item.status]}`} cover>
       {error && <Alert>{error}</Alert>}
       <ol>
         <Step n={1} title="ยื่นคำร้อง" item={item}>
@@ -888,6 +983,7 @@ function Home({ onFound }: { onFound: (c: Case) => void }) {
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const { page, card } = usePullCard(true, 20);
 
   async function search(e: { preventDefault(): void }) {
     e.preventDefault();
@@ -906,13 +1002,14 @@ function Home({ onFound }: { onFound: (c: Case) => void }) {
   }
 
   return (
-    <div className="flex min-h-dvh flex-col bg-main">
-      <header className="flex flex-1 flex-col items-center px-6 pt-10 pb-6 text-center text-white">
+    // ภาพย่อขยายตามที่ว่าง หน้าจึงพอดีจอโดยไม่ต้องเลื่อน
+    <div ref={page} className="flex min-h-dvh flex-col bg-main overflow-clip">
+      <header className="flex flex-1 flex-col items-center px-6 pt-[clamp(1rem,5dvh,2.5rem)] pb-4 text-center text-white">
         <h1 className="text-3xl">
           <Brand />
         </h1>
         <p>ระบบใบร้องเรียนและสอบสวน</p>
-        <svg viewBox="0 0 230 230" className="my-auto w-48 pt-4" aria-hidden>
+        <svg viewBox="0 0 230 230" className="my-auto max-h-48 min-h-0 w-48 flex-[1_1_0px] pt-4" aria-hidden>
           <circle cx="115" cy="115" r="112" fill="#fff" opacity=".07" />
           <circle cx="115" cy="115" r="88" fill="#fff" opacity=".1" />
           <rect x="72" y="52" width="86" height="118" rx="12" fill="#fff" />
@@ -926,7 +1023,7 @@ function Home({ onFound }: { onFound: (c: Case) => void }) {
           <path d="M143 158l8 8 15-16" fill="none" className="stroke-deep" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </header>
-      <main className="rounded-t-[28px] bg-white px-6 pt-7 pb-8">
+      <main ref={card} className="rounded-t-[28px] bg-white px-6 -mb-6 pt-7 pb-10">
         <div className="mx-auto max-w-md">
           <a href={FORM_URL} download className={btnLine}>
             1. ดาวน์โหลดแบบฟอร์ม (PDF)
